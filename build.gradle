@@ -12,6 +12,15 @@ loom {
     accessWidenerPath = file("src/main/resources/blackout.accesswidener")
 }
 
+sourceSets {
+    main {
+        java {
+            // AutoPvp currently depends on Baritone API; exclude it in no-Baritone builds.
+            exclude "kassuk/addon/blackout/modules/AutoPvp.java"
+        }
+    }
+}
+
 repositories {
     maven {
         name = "meteor-maven"
@@ -31,7 +40,6 @@ dependencies {
 
     // Meteor
     modImplementation "meteordevelopment:meteor-client:${project.meteor_version}"
-    modImplementation "meteordevelopment:baritone:${project.minecraft_version}-SNAPSHOT"
 }
 
 processResources {
