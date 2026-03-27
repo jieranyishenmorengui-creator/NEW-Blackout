@@ -16,8 +16,8 @@ import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.orbit.EventHandler;
-import it.unimi.dsi.fastutil.ints.Int2ObjectArrayMap;
 import net.minecraft.block.BedBlock;
 import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
@@ -29,19 +29,20 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.network.packet.c2s.play.ClickSlotC2SPacket;
 import net.minecraft.screen.ScreenHandler;
-import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.screen.ShulkerBoxScreenHandler;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import static kassuk.addon.blackout.utils.OLEPOSSUtils.replaceable;
@@ -50,6 +51,8 @@ import static kassuk.addon.blackout.utils.OLEPOSSUtils.replaceable;
  * Basic AutoRegear port for BlackOut.
  */
 public class AutoRegear extends BlackOutModule {
+    private static final Map<Integer, List<BlockPos>> SPHERE_OFFSET_CACHE = new HashMap<>();
+
     public AutoRegear() {
         super(BlackOut.BLACKOUT, "Auto Regear", "Places, opens, and loots nearby shulker boxes.");
     }
@@ -142,6 +145,65 @@ public class AutoRegear extends BlackOutModule {
         .visible(place::get)
         .build()
     );
+    private final Setting<Boolean> inventoryShulkerFallback = sgGeneral.add(new BoolSetting.Builder()
+        .name("Inventory Shulker Fallback")
+        .description("Allows using shulkers from inventory when none are in hotbar.")
+        .defaultValue(true)
+        .visible(place::get)
+        .build()
+    );
+    private final Setting<Integer> switchSyncDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("Switch Sync Delay")
+        .description("Delay after inventory switch before attempting place (ms).")
+        .defaultValue(90)
+        .range(0, 500)
+        .sliderRange(0, 250)
+        .visible(place::get)
+        .build()
+    );
+    private final Setting<Integer> switchRetryDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("Switch Retry Delay")
+        .description("Delay before retrying a failed inventory switch sync (ms).")
+        .defaultValue(140)
+        .range(0, 1000)
+        .sliderRange(0, 400)
+        .visible(place::get)
+        .build()
+    );
+    private final Setting<Integer> rotateRetryDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("Rotate Retry Delay")
+        .description("旋转失败后再次尝试放置的延迟(ms)。")
+        .defaultValue(80)
+        .range(0, 1000)
+        .sliderRange(0, 300)
+        .visible(place::get)
+        .build()
+    );
+    private final Setting<Boolean> rotateFailBypass = sgGeneral.add(new BoolSetting.Builder()
+        .name("Rotate Fail Bypass")
+        .description("旋转连续失败时，直接尝试不旋转放置。")
+        .defaultValue(true)
+        .visible(rotate::get)
+        .build()
+    );
+    private final Setting<Integer> rotateFailThreshold = sgGeneral.add(new IntSetting.Builder()
+        .name("Rotate Fail Threshold")
+        .description("触发不旋转放置前允许的连续旋转失败次数。")
+        .defaultValue(4)
+        .range(1, 20)
+        .sliderRange(1, 10)
+        .visible(() -> rotate.get() && rotateFailBypass.get())
+        .build()
+    );
+    private final Setting<Integer> placeConfirmDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("Place Confirm Delay")
+        .description("How long to wait for placed shulker block-state confirmation before allowing another place.")
+        .defaultValue(220)
+        .range(0, 1000)
+        .sliderRange(0, 500)
+        .visible(place::get)
+        .build()
+    );
     private final Setting<Integer> takeSpeed = sgGeneral.add(new IntSetting.Builder()
         .name("Take Speed")
         .description("Max quick-move actions per tick.")
@@ -151,11 +213,66 @@ public class AutoRegear extends BlackOutModule {
         .visible(take::get)
         .build()
     );
+    private final Setting<Integer> takeGrace = sgGeneral.add(new IntSetting.Builder()
+        .name("Take Grace")
+        .description("Wait before deciding a shulker is empty, avoids closing before contents sync.")
+        .defaultValue(200)
+        .range(0, 2000)
+        .sliderRange(0, 600)
+        .visible(take::get)
+        .build()
+    );
     private final Setting<Boolean> packetTake = sgGeneral.add(new BoolSetting.Builder()
         .name("Packet Take")
         .description("Uses direct C2S click packets for faster/cleaner looting.")
         .defaultValue(true)
         .visible(take::get)
+        .build()
+    );
+    private final Setting<Boolean> autoMinePlaced = sgGeneral.add(new BoolSetting.Builder()
+        .name("Auto Mine Shulker")
+        .description("After looting, briefly enables AutoMine and starts mining the opened shulker.")
+        .defaultValue(true)
+        .visible(take::get)
+        .build()
+    );
+    private final Setting<Integer> autoMineDisableDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("Auto Mine Disable Delay")
+        .description("How long AutoMine stays enabled when started by AutoRegear (ms).")
+        .defaultValue(500)
+        .range(0, 5000)
+        .sliderRange(0, 1500)
+        .visible(() -> take.get() && autoMinePlaced.get())
+        .build()
+    );
+    private final Setting<Integer> regearPauseAfterMine = sgGeneral.add(new IntSetting.Builder()
+        .name("Regear Pause After Mine")
+        .description("Pause AutoRegear briefly after starting AutoMine to keep action order stable.")
+        .defaultValue(350)
+        .range(0, 3000)
+        .sliderRange(0, 1200)
+        .visible(() -> take.get() && autoMinePlaced.get())
+        .build()
+    );
+    private final Setting<Boolean> autoDisableAfterCycle = sgGeneral.add(new BoolSetting.Builder()
+        .name("Auto Disable After Cycle")
+        .description("Disables immediately after one successful open/loot/mine cycle completes.")
+        .defaultValue(true)
+        .build()
+    );
+    private final Setting<Boolean> debugChat = sgGeneral.add(new BoolSetting.Builder()
+        .name("Debug Chat")
+        .description("在聊天栏输出自动补给流程的中文调试信息。")
+        .defaultValue(false)
+        .build()
+    );
+    private final Setting<Integer> debugCooldown = sgGeneral.add(new IntSetting.Builder()
+        .name("Debug Cooldown")
+        .description("同类调试信息最小输出间隔(ms)。")
+        .defaultValue(400)
+        .range(0, 5000)
+        .sliderRange(0, 1500)
+        .visible(debugChat::get)
         .build()
     );
 
@@ -184,6 +301,19 @@ public class AutoRegear extends BlackOutModule {
     private long lastOpenMs;
     private long disableStartMs;
     private boolean wasOpen;
+    private boolean autoMineEnabledByRegear;
+    private long autoMineDisableAt;
+    private long shulkerOpenAtMs;
+    private long regearPauseUntilMs;
+    private long disableAfterCycleAtMs;
+    private long pendingPlaceAfterSwitchAtMs;
+    private long pendingSwitchRetryAtMs;
+    private long placeConfirmUntilMs;
+    private boolean pendingHotbarSwapRestore;
+    private boolean pendingInvSwitchRestore;
+    private long lastDebugMs;
+    private String lastDebugKey;
+    private int rotateFailStreak;
 
     @Override
     public void onActivate() {
@@ -194,6 +324,20 @@ public class AutoRegear extends BlackOutModule {
         lastOpenMs = 0;
         disableStartMs = System.currentTimeMillis();
         wasOpen = false;
+        autoMineEnabledByRegear = false;
+        autoMineDisableAt = 0;
+        shulkerOpenAtMs = 0;
+        regearPauseUntilMs = 0;
+        disableAfterCycleAtMs = 0;
+        pendingPlaceAfterSwitchAtMs = 0;
+        pendingSwitchRetryAtMs = 0;
+        placeConfirmUntilMs = 0;
+        pendingHotbarSwapRestore = false;
+        pendingInvSwitchRestore = false;
+        lastDebugMs = 0;
+        lastDebugKey = "";
+        rotateFailStreak = 0;
+        reportStep("activate", "已启用，开始执行自动补给流程");
     }
 
     @Override
@@ -202,11 +346,35 @@ public class AutoRegear extends BlackOutModule {
         placedPos = null;
         openingPos = null;
         wasOpen = false;
+        autoMineEnabledByRegear = false;
+        autoMineDisableAt = 0;
+        shulkerOpenAtMs = 0;
+        regearPauseUntilMs = 0;
+        disableAfterCycleAtMs = 0;
+        pendingPlaceAfterSwitchAtMs = 0;
+        pendingSwitchRetryAtMs = 0;
+        placeConfirmUntilMs = 0;
+        pendingHotbarSwapRestore = false;
+        pendingInvSwitchRestore = false;
+        rotateFailStreak = 0;
+        reportStep("deactivate", "已关闭自动补给");
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.world == null) return;
+
+        handleAutoMineDisable();
+
+        if (disableAfterCycleAtMs > 0 && System.currentTimeMillis() >= disableAfterCycleAtMs) {
+            disableAfterCycleAtMs = 0;
+            toggle();
+            return;
+        }
+
+        if (System.currentTimeMillis() < regearPauseUntilMs) {
+            return;
+        }
 
         if (smart.get()) updateNeed();
 
@@ -214,12 +382,18 @@ public class AutoRegear extends BlackOutModule {
 
         if (handleOpenShulkerScreen()) return;
 
-        if (open.get() && tryOpenNearby()) {
-            disableStartMs = System.currentTimeMillis();
+        // Avoid extra placement attempts while any non-shulker GUI is open (e.g. inventory key).
+        if (mc.currentScreen != null) return;
+
+        boolean hasOpenable = open.get() && hasOpenableShulkerInRange();
+        if (hasOpenable) {
+            if (tryOpenNearby()) {
+                disableStartMs = System.currentTimeMillis();
+            }
             return;
         }
 
-        if (place.get() && shouldPlaceNow()) {
+        if (place.get() && shouldPlaceNow() && canPlaceAnotherShulker()) {
             if (tryPlaceShulker()) {
                 disableStartMs = System.currentTimeMillis();
             }
@@ -252,30 +426,46 @@ public class AutoRegear extends BlackOutModule {
                 wasOpen = false;
                 disableStartMs = System.currentTimeMillis();
             }
+            shulkerOpenAtMs = 0;
             return false;
         }
 
         wasOpen = true;
-        if (openingPos != null) opened.add(openingPos);
+        if (shulkerOpenAtMs == 0) shulkerOpenAtMs = System.currentTimeMillis();
+        if (openingPos != null) {
+            opened.add(openingPos);
+            if (openingPos.equals(placedPos)) placedPos = null;
+        }
 
         if (!take.get()) return true;
 
         boolean movedAny = false;
         int moved = 0;
-        for (Slot slot : shulker.slots) {
+        for (int i = 0; i < 27; i++) {
             if (moved >= takeSpeed.get()) break;
-            if (slot.id >= 27 || slot.getStack().isEmpty()) continue;
+            Slot slot = shulker.getSlot(i);
+            if (slot.getStack().isEmpty()) continue;
             if (smart.get() && !needSteal(slot.getStack())) continue;
 
-            quickMove(shulker, slot.id);
+            quickMove(shulker, i);
             movedAny = true;
             moved++;
         }
 
         if (!movedAny) {
+            if (System.currentTimeMillis() - shulkerOpenAtMs < takeGrace.get()) {
+                reportStep("take-wait", "已开盒，等待内容同步后再拿取");
+                return true;
+            }
+            if (openingPos != null) {
+                tryMineShulker(openingPos);
+            }
+            reportStep("take-done", "潜影盒已拿完，关闭界面");
             mc.player.closeHandledScreen();
             wasOpen = false;
+            shulkerOpenAtMs = 0;
             disableStartMs = System.currentTimeMillis();
+            queueDisableAfterCycle();
         }
 
         return true;
@@ -299,77 +489,243 @@ public class AutoRegear extends BlackOutModule {
             }
         }
 
-        if (target == null) return false;
+        if (target == null) {
+            reportStep("open-none", "附近没有可打开的潜影盒");
+            return false;
+        }
 
         Direction dir = getInteractDirection(target);
 
         boolean rotated = !rotate.get() || Managers.ROTATION.start(target, priority - 0.1, RotationType.Interact, Objects.hash(name + "-open"));
-        if (!rotated) return false;
+        if (!rotated) {
+            reportStep("open-rot-fail", "打开失败：旋转未通过");
+            return false;
+        }
 
         openingPos = target;
         interactBlock(Hand.MAIN_HAND, getInteractHitVec(target, dir), dir, target);
+        reportStep("open-try", "尝试打开潜影盒: " + target.toShortString());
         lastOpenMs = System.currentTimeMillis();
 
         if (rotate.get()) Managers.ROTATION.end(Objects.hash(name + "-open"));
         return true;
     }
 
+    private boolean hasOpenableShulkerInRange() {
+        for (BlockPos pos : sphere(range.get())) {
+            if (!(mc.world.getBlockState(pos).getBlock() instanceof net.minecraft.block.ShulkerBoxBlock)) continue;
+            if (opened.contains(pos)) continue;
+            if (!canOpenShulker(pos)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    private boolean canPlaceAnotherShulker() {
+        if (placedPos == null) return true;
+        if (System.currentTimeMillis() < placeConfirmUntilMs) return false;
+        if (!(mc.world.getBlockState(placedPos).getBlock() instanceof net.minecraft.block.ShulkerBoxBlock)) {
+            placedPos = null;
+            return true;
+        }
+        return false;
+    }
+
     private boolean tryPlaceShulker() {
+        long now = System.currentTimeMillis();
+
         FindItemResult result = findShulker();
-        if (!result.found()) return false;
+        if (!result.found()) {
+            reportStep("place-no-shulker", "放置失败：未找到潜影盒");
+            return false;
+        }
+
+        if (result.isHotbar()) {
+            // Hotbar path must not be blocked by stale inventory-switch state.
+            pendingInvSwitchRestore = false;
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+        }
+
+        boolean holdingShulker = isHoldingShulker() || isOffhandShulker();
+        if (holdingShulker) {
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+            pendingInvSwitchRestore = false;
+        }
+
+        if (!holdingShulker && pendingPlaceAfterSwitchAtMs > now) return false;
+        if (!holdingShulker && pendingSwitchRetryAtMs > now) return false;
 
         PlaceData data = findPlacePos();
-        if (data == null || !data.valid()) return false;
+        if (data == null || !data.valid()) {
+            reportStep("place-no-pos", "放置失败：未找到可放置位置");
+            return false;
+        }
 
         Hand hand = isHoldingShulker() ? Hand.MAIN_HAND : isOffhandShulker() ? Hand.OFF_HAND : null;
         boolean switched = hand != null;
+        boolean usedHotbarSwap = pendingHotbarSwapRestore;
+        boolean usedInvSwitch = pendingInvSwitchRestore;
+        boolean usedPickSwitch = false;
 
         if (!switched) {
             switched = switch (switchMode.get()) {
                 case Disabled -> false;
                 case Silent, Normal -> {
-                    InvUtils.swap(result.slot(), true);
-                    yield true;
+                    if (result.isHotbar()) {
+                        if (mc.player.getInventory().selectedSlot != result.slot()) {
+                            InvUtils.swap(result.slot(), true);
+                            reportStep("switch-hotbar", "切换到热栏潜影盒槽位: " + result.slot());
+                            pendingHotbarSwapRestore = true;
+                            pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
+                            pendingSwitchRetryAtMs = now + switchRetryDelay.get();
+                            yield false;
+                        }
+                        yield true;
+                    }
+                    if (inventoryShulkerFallback.get()) {
+                        usedPickSwitch = BOInvUtils.pickSwitch(result.slot());
+                        if (usedPickSwitch) {
+                            reportStep("switch-inv", "从背包切出潜影盒: " + result.slot());
+                            pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
+                            pendingSwitchRetryAtMs = now + switchRetryDelay.get();
+                        }
+                        // Wait one sync window before attempting to place with the moved item.
+                        yield false;
+                    }
+                    yield false;
                 }
-                case PickSilent -> BOInvUtils.pickSwitch(result.slot());
-                case InvSwitch -> BOInvUtils.invSwitch(result.slot());
+                case PickSilent -> {
+                    usedPickSwitch = BOInvUtils.pickSwitch(result.slot());
+                    if (usedPickSwitch) {
+                        reportStep("switch-pick", "PickSilent切换潜影盒: " + result.slot());
+                        pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
+                        pendingSwitchRetryAtMs = now + switchRetryDelay.get();
+                    }
+                    yield false;
+                }
+                case InvSwitch -> {
+                    usedInvSwitch = BOInvUtils.invSwitch(result.slot());
+                    if (usedInvSwitch) {
+                        reportStep("switch-invswap", "InvSwitch切换潜影盒: " + result.slot());
+                        pendingInvSwitchRestore = true;
+                        pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
+                        pendingSwitchRetryAtMs = now + switchRetryDelay.get();
+                    }
+                    // Wait one sync window before attempting to place with the switched item.
+                    yield false;
+                }
             };
         }
 
-        if (!switched) return false;
+        if (!switched) {
+            reportStep("switch-fail", "切换失败：当前模式无法拿到潜影盒");
+            return false;
+        }
+
+        if (pendingPlaceAfterSwitchAtMs > System.currentTimeMillis()) return false;
+
+        if (hand == null) {
+            hand = isHoldingShulker() ? Hand.MAIN_HAND : isOffhandShulker() ? Hand.OFF_HAND : null;
+            if (hand == null) {
+                reportStep("place-no-hand", "放置失败：切换后手上仍没有潜影盒");
+                pendingSwitchRetryAtMs = System.currentTimeMillis() + switchRetryDelay.get();
+                return false;
+            }
+        }
 
         Hand useHand = hand != null ? hand : Hand.MAIN_HAND;
-        boolean rotated = !rotate.get() || Managers.ROTATION.start(data.pos(), priority, RotationType.BlockPlace, Objects.hash(name + "-place"));
-        if (!rotated) return false;
+        double placePriority = usedHotbarSwap || usedInvSwitch || usedPickSwitch ? priority + 5.0 : priority;
+        boolean rotated = !rotate.get() || Managers.ROTATION.start(data.pos(), placePriority, RotationType.BlockPlace, Objects.hash(name + "-place"));
+        if (!rotated) {
+            rotateFailStreak++;
+            reportStep("place-rot-fail", "放置失败：旋转未通过");
+
+            if (rotate.get() && rotateFailBypass.get() && rotateFailStreak >= rotateFailThreshold.get()) {
+                reportStep("place-rot-bypass", "旋转连续失败，尝试不旋转放置");
+                placeBlock(useHand, data.pos().toCenterPos(), data.dir(), data.pos());
+                placedPos = data.pos();
+                openingPos = data.pos();
+                lastPlaceMs = System.currentTimeMillis();
+                placeConfirmUntilMs = lastPlaceMs + placeConfirmDelay.get();
+                rotateFailStreak = 0;
+                restoreSwitch(hand == null || usedHotbarSwap || usedInvSwitch || usedPickSwitch, usedHotbarSwap, usedInvSwitch, usedPickSwitch);
+                return true;
+            }
+
+            pendingPlaceAfterSwitchAtMs = System.currentTimeMillis() + rotateRetryDelay.get();
+            // Keep inventory switch active until place succeeds to avoid invSwitch/swapBack flicker.
+            if (!usedInvSwitch && !usedPickSwitch) {
+                restoreSwitch(hand == null, false, false, false);
+            }
+            return false;
+        }
+
+        rotateFailStreak = 0;
 
         placeBlock(useHand, data.pos().toCenterPos(), data.dir(), data.pos());
+        reportStep("place-try", "尝试放置潜影盒: " + data.pos().toShortString());
         placedPos = data.pos();
         openingPos = data.pos();
         lastPlaceMs = System.currentTimeMillis();
+        placeConfirmUntilMs = lastPlaceMs + placeConfirmDelay.get();
 
         if (rotate.get()) Managers.ROTATION.end(Objects.hash(name + "-place"));
-        if (hand == null) {
-            switch (switchMode.get()) {
-                case Silent -> InvUtils.swapBack();
-                case PickSilent -> BOInvUtils.pickSwapBack();
-                case InvSwitch -> BOInvUtils.swapBack();
-                default -> {
-                }
-            }
-        }
+        restoreSwitch(hand == null || usedHotbarSwap || usedInvSwitch || usedPickSwitch, usedHotbarSwap, usedInvSwitch, usedPickSwitch);
 
         return true;
     }
 
+    private void restoreSwitch(boolean shouldRestore, boolean usedHotbarSwap, boolean usedInvSwitch, boolean usedPickSwitch) {
+        if (!shouldRestore) return;
+
+        if (usedHotbarSwap) {
+            InvUtils.swapBack();
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+            pendingHotbarSwapRestore = false;
+            return;
+        }
+
+        if (usedInvSwitch) {
+            BOInvUtils.swapBack();
+            pendingInvSwitchRestore = false;
+            pendingPlaceAfterSwitchAtMs = 0;
+            return;
+        }
+        if (usedPickSwitch) {
+            BOInvUtils.pickSwapBack();
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+            return;
+        }
+
+        pendingPlaceAfterSwitchAtMs = 0;
+        pendingSwitchRetryAtMs = 0;
+
+        switch (switchMode.get()) {
+            case Silent -> InvUtils.swapBack();
+            case PickSilent -> BOInvUtils.pickSwapBack();
+            case InvSwitch -> BOInvUtils.swapBack();
+            default -> {
+            }
+        }
+    }
+
     private FindItemResult findShulker() {
         return switch (switchMode.get()) {
-            case Silent, Normal, Disabled -> InvUtils.findInHotbar(this::isShulkerBoxItem);
+            case Silent, Normal, Disabled -> {
+                FindItemResult hotbar = InvUtils.findInHotbar(this::isShulkerBoxItem);
+                if (hotbar.found() || !inventoryShulkerFallback.get()) yield hotbar;
+                yield InvUtils.find(this::isShulkerBoxItem);
+            }
             case PickSilent, InvSwitch -> InvUtils.find(this::isShulkerBoxItem);
         };
     }
 
     private boolean isHoldingShulker() {
-        return isShulkerBoxItem(Managers.HOLDING.getStack());
+        return isShulkerBoxItem(mc.player.getMainHandStack()) || isShulkerBoxItem(Managers.HOLDING.getStack());
     }
 
     private boolean isOffhandShulker() {
@@ -388,31 +744,68 @@ public class AutoRegear extends BlackOutModule {
     private PlaceData findPlacePos() {
         int radius = (int) Math.ceil(range.get());
         PlaceData best = null;
-        double bestDist = Double.MAX_VALUE;
+        double bestDistSq = Double.MAX_VALUE;
+        double minSq = minRange.get() * minRange.get();
+        double maxSq = range.get() * range.get();
 
-        BlockPos eye = BlockPos.ofFloored(mc.player.getEyePos());
-        for (int x = -radius; x <= radius; x++) {
-            for (int y = -radius; y <= radius; y++) {
-                for (int z = -radius; z <= radius; z++) {
-                    BlockPos pos = eye.add(x, y, z);
-                    if (!replaceable(pos)) continue;
+        BlockPos center = mc.player.getBlockPos();
+        for (BlockPos offset : sphereOffsets(radius)) {
+            BlockPos pos = center.add(offset);
+            if (!replaceable(pos) && !mc.world.getBlockState(pos).isReplaceable()) continue;
+            if (isTooCloseToPlayerCollision(pos)) continue;
 
-                    double dist = mc.player.getPos().distanceTo(pos.toCenterPos());
-                    if (dist < minRange.get() || dist > range.get()) continue;
+            double distSq = mc.player.squaredDistanceTo(pos.toCenterPos());
+            if (distSq < minSq || distSq > maxSq || distSq >= bestDistSq) continue;
 
-                    PlaceData data = SettingUtils.getPlaceData(pos);
-                    if (!data.valid()) continue;
-                    if (!hasAnyOpenSide(pos)) continue;
+            PlaceData data = SettingUtils.getPlaceData(pos);
+            if (!data.valid()) continue;
+            if (!canOpenShulkerAfterPlace(pos, data.dir())) continue;
 
-                    if (dist < bestDist) {
-                        best = data;
-                        bestDist = dist;
-                    }
-                }
-            }
+            best = data;
+            bestDistSq = distSq;
         }
 
         return best;
+    }
+
+    // Simple collision-box offset guard to avoid selecting blocks intersecting or hugging the player.
+    private boolean isTooCloseToPlayerCollision(BlockPos pos) {
+        Box blockBox = new Box(pos);
+        Box playerBox = mc.player.getBoundingBox();
+
+        if (playerBox.intersects(blockBox)) return true;
+
+        // Small horizontal expansion catches edge clips that often fail server-side placement checks.
+        return playerBox.expand(0.08, 0.0, 0.08).intersects(blockBox);
+    }
+
+    private List<BlockPos> sphereOffsets(int radius) {
+        return SPHERE_OFFSET_CACHE.computeIfAbsent(radius, r -> {
+            List<BlockPos> out = new ArrayList<>();
+            int sq = r * r;
+
+            for (int x = -r; x <= r; x++) {
+                for (int y = -r; y <= r; y++) {
+                    for (int z = -r; z <= r; z++) {
+                        if (x * x + y * y + z * z > sq) continue;
+                        out.add(new BlockPos(x, y, z));
+                    }
+                }
+            }
+
+            return out;
+        });
+    }
+
+    private boolean canOpenShulkerAfterPlace(BlockPos pos, Direction placeDir) {
+        if (placeDir == null) return hasAnyOpenSide(pos);
+
+        // Different place helpers can provide opposite direction conventions; accept either if clear.
+        return isOpenSpace(pos.offset(placeDir)) || isOpenSpace(pos.offset(placeDir.getOpposite()));
+    }
+
+    private boolean isOpenSpace(BlockPos pos) {
+        return mc.world.getBlockState(pos).getCollisionShape(mc.world, pos).isEmpty();
     }
 
     private List<BlockPos> sphere(double radius) {
@@ -445,22 +838,8 @@ public class AutoRegear extends BlackOutModule {
     }
 
     private void quickMove(ScreenHandler handler, int slotId) {
-        if (!packetTake.get()) {
-            mc.interactionManager.clickSlot(handler.syncId, slotId, 0, SlotActionType.QUICK_MOVE, mc.player);
-            return;
-        }
-
-        Int2ObjectArrayMap<ItemStack> changed = new Int2ObjectArrayMap<>();
-        changed.put(slotId, handler.getSlot(slotId).getStack().copy());
-        sendPacket(new ClickSlotC2SPacket(
-            handler.syncId,
-            handler.getRevision(),
-            PlayerInventory.MAIN_SIZE,
-            slotId,
-            SlotActionType.QUICK_MOVE,
-            ItemStack.EMPTY,
-            changed
-        ));
+        // 1.21+ requires synced revision/cursor/changed-slots; interactionManager builds valid C2S packets.
+        mc.interactionManager.clickSlot(handler.syncId, slotId, 0, SlotActionType.QUICK_MOVE, mc.player);
     }
 
     private Direction getInteractDirection(BlockPos pos) {
@@ -486,7 +865,7 @@ public class AutoRegear extends BlackOutModule {
         need[0] = crystal.get() - countItem(Items.END_CRYSTAL);
         need[1] = exp.get() - countItem(Items.EXPERIENCE_BOTTLE);
         need[2] = totem.get() - countItem(Items.TOTEM_OF_UNDYING);
-        need[3] = gapple.get() - countItem(Items.ENCHANTED_GOLDEN_APPLE);
+        need[3] = gapple.get() - (countItem(Items.ENCHANTED_GOLDEN_APPLE) + countItem(Items.GOLDEN_APPLE));
         need[4] = obsidian.get() - countItem(Blocks.OBSIDIAN.asItem());
         need[5] = web.get() - countItem(Blocks.COBWEB.asItem());
         need[6] = glowstone.get() - countItem(Blocks.GLOWSTONE.asItem());
@@ -549,6 +928,7 @@ public class AutoRegear extends BlackOutModule {
         if (item == Items.EXPERIENCE_BOTTLE && need[1] > 0) return dec(1, stack.getCount());
         if (item == Items.TOTEM_OF_UNDYING && need[2] > 0) return dec(2, stack.getCount());
         if (item == Items.ENCHANTED_GOLDEN_APPLE && need[3] > 0) return dec(3, stack.getCount());
+        if (item == Items.GOLDEN_APPLE && need[3] > 0) return dec(3, stack.getCount());
         if (item == Blocks.OBSIDIAN.asItem() && need[4] > 0) return dec(4, stack.getCount());
         if (item == Blocks.COBWEB.asItem() && need[5] > 0) return dec(5, stack.getCount());
         if (item == Blocks.GLOWSTONE.asItem() && need[6] > 0) return dec(6, stack.getCount());
@@ -576,6 +956,62 @@ public class AutoRegear extends BlackOutModule {
         return true;
     }
 
+    private void tryMineShulker(BlockPos pos) {
+        if (!autoMinePlaced.get()) return;
+        AutoMine autoMine = Modules.get().get(AutoMine.class);
+        if (autoMine == null) {
+            reportStep("mine-null", "挖盒跳过：未找到AutoMine模块");
+            return;
+        }
+
+        boolean wasActive = autoMine.isActive();
+        if (!wasActive) {
+            autoMine.toggle();
+            autoMineEnabledByRegear = true;
+            autoMineDisableAt = System.currentTimeMillis() + autoMineDisableDelay.get();
+        }
+
+        autoMine.onStart(pos);
+        reportStep("mine-start", "已触发AutoMine挖潜影盒: " + pos.toShortString());
+        regearPauseUntilMs = System.currentTimeMillis() + regearPauseAfterMine.get();
+    }
+
+    private void queueDisableAfterCycle() {
+        if (!autoDisableAfterCycle.get()) {
+            disableAfterCycleAtMs = 0;
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        long pauseDelay = Math.max(0, regearPauseUntilMs - now);
+        disableAfterCycleAtMs = now + pauseDelay;
+    }
+
+    private void handleAutoMineDisable() {
+        if (!autoMineEnabledByRegear) return;
+
+        AutoMine autoMine = Modules.get().get(AutoMine.class);
+        if (autoMine == null) {
+            autoMineEnabledByRegear = false;
+            autoMineDisableAt = 0;
+            return;
+        }
+
+        if (System.currentTimeMillis() < autoMineDisableAt) return;
+        if (autoMine.isActive()) autoMine.toggle();
+        autoMineEnabledByRegear = false;
+        autoMineDisableAt = 0;
+    }
+
+    private void reportStep(String key, String message) {
+        if (!debugChat.get()) return;
+        long now = System.currentTimeMillis();
+        if (key.equals(lastDebugKey) && now - lastDebugMs < debugCooldown.get()) return;
+        lastDebugKey = key;
+        lastDebugMs = now;
+        debug(message);
+    }
+
     public enum SwitchMode {
         Disabled,
         Normal,
@@ -584,4 +1020,3 @@ public class AutoRegear extends BlackOutModule {
         InvSwitch
     }
 }
-
