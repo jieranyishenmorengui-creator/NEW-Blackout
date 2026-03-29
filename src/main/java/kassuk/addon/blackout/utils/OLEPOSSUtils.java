@@ -3,7 +3,6 @@ package kassuk.addon.blackout.utils;
 import kassuk.addon.blackout.mixins.IBlockSettings;
 import meteordevelopment.meteorclient.mixin.AbstractBlockAccessor;
 import net.minecraft.block.*;
-import net.minecraft.component.type.ItemEnchantmentsComponent;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.LivingEntity;
@@ -12,10 +11,7 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.RegistryKey;
-import net.minecraft.util.Identifier;
 import net.minecraft.util.math.*;
-
-import java.util.Comparator;
 
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
@@ -36,15 +32,11 @@ public class OLEPOSSUtils {
     }
 
     public static boolean hasEnchantment(RegistryKey<Enchantment> enchantment, ItemStack stack) {
-        ItemEnchantmentsComponent v = stack.getEnchantments();
-        Identifier enchantmentId = enchantment.getValue();
-        return v.getEnchantments().stream().anyMatch(entry -> entry.matchesId(enchantmentId));
+        return EnchantmentUtils.contains(stack, enchantment);
     }
 
     public static int getLevel(RegistryKey<Enchantment> enchantment, ItemStack stack) {
-        ItemEnchantmentsComponent v = stack.getEnchantments();
-        Identifier enchantmentId = enchantment.getValue();
-        return v.getEnchantments().stream().filter(entry -> entry.matchesId(enchantmentId)).map(v::getLevel).max(Comparator.comparingInt(level -> level)).orElse(0);
+        return EnchantmentUtils.getLevel(stack, enchantment);
     }
 
     public static Vec3d getMiddle(Box box) {

@@ -48,6 +48,7 @@ public class BlackOut extends MeteorAddon {
         modules.add(new AntiAim());
         modules.add(new AntiCrawl());
         modules.add(new AutoCraftingTable());
+        modules.add(new AutoEnchantment());
         modules.add(new AutoCrystalPlus());
         modules.add(new AutoEz());
         modules.add(new Automation());
