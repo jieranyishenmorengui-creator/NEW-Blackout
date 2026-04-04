@@ -2,6 +2,7 @@ package kassuk.addon.blackout.modules;
 
 import kassuk.addon.blackout.BlackOut;
 import kassuk.addon.blackout.BlackOutModule;
+import kassuk.addon.blackout.utils.MovementUtils;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.mixininterface.IVec3d;
@@ -14,7 +15,8 @@ import meteordevelopment.orbit.EventHandler;
  * @author KassuK
  */
 
-public class FlightPlus extends BlackOutModule {
+public class
+FlightPlus extends BlackOutModule {
     public FlightPlus() {
         super(BlackOut.BLACKOUT, "Flight+", "KasumsSoft Flight.");
     }
@@ -98,6 +100,7 @@ public class FlightPlus extends BlackOutModule {
 
     private double startY = 0.0;
     private int tick = 0;
+    private final MovementUtils.MutableYawData yawData = new MovementUtils.MutableYawData();
 
     @Override
     public void onActivate() {
@@ -110,8 +113,7 @@ public class FlightPlus extends BlackOutModule {
     @EventHandler
     private void onMove(PlayerMoveEvent event){
         if (mc.player != null && mc.world != null){
-            double[] result = getYaw(mc.player.input.movementForward, mc.player.input.movementSideways);
-            float yaw = (float) result[0] + 90;
+            MovementUtils.resolveYawInto(mc.player.input.movementForward, mc.player.input.movementSideways, mc.player.getYaw(), yawData);
             double x = 0, y = tick % antiKickDelay.get() == 0 ? antiKickAmount.get() * -0.04 : 0, z = 0;
             if (flyMode.get().equals(FlightMode.Momentum)){
                 if (mc.options.jumpKey.isPressed() && y == 0){
@@ -120,9 +122,9 @@ public class FlightPlus extends BlackOutModule {
                 else if (mc.options.sneakKey.isPressed()){
                     y = -ySpeed.get();
                 }
-                if (result[1] == 1){
-                    x = Math.cos(Math.toRadians(yaw)) * speed.get();
-                    z = Math.sin(Math.toRadians(yaw)) * speed.get();
+                if (yawData.moving){
+                    x = MovementUtils.xMovement(speed.get(), yawData.yaw);
+                    z = MovementUtils.zMovement(speed.get(), yawData.yaw);
 
                 }
                 ((IVec3d) event.movement).set(x, y, z);
@@ -138,9 +140,9 @@ public class FlightPlus extends BlackOutModule {
 
                 if (keepY.get() && mc.player.getY() <= startY && !mc.options.sneakKey.isPressed())
                     mc.player.jump();
-                if (result[1] == 1){
-                    x = Math.cos(Math.toRadians(yaw)) * speed.get();
-                    z = Math.sin(Math.toRadians(yaw)) * speed.get();
+                if (yawData.moving){
+                    x = MovementUtils.xMovement(speed.get(), yawData.yaw);
+                    z = MovementUtils.zMovement(speed.get(), yawData.yaw);
 
                 }
                 ((IVec3d) event.movement).setXZ(x, z);
@@ -165,21 +167,6 @@ public class FlightPlus extends BlackOutModule {
         }
     }
 
-    private double[] getYaw(double f, double s) {
-        double yaw = mc.player.getYaw();
-        double move;
-        if (f > 0) {
-            move = 1;
-            yaw += s > 0 ? -45 : s < 0 ? 45 : 0;
-        } else if (f < 0) {
-            move = 1;
-            yaw += s > 0 ? -135 : s < 0 ? 135 : 180;
-        } else {
-            move = s != 0 ? 1 : 0;
-            yaw += s > 0 ? -90 : s < 0 ? 90 : 0;
-        }
-        return new double[]{yaw, move};
-    }
 
     public enum FlightMode {
         Momentum,

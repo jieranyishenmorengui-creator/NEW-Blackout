@@ -3,6 +3,7 @@ package kassuk.addon.blackout.modules;
 import kassuk.addon.blackout.BlackOut;
 import kassuk.addon.blackout.BlackOutModule;
 import kassuk.addon.blackout.events.TravelEvent;
+import kassuk.addon.blackout.mixins.IMutableVec3d;
 import kassuk.addon.blackout.utils.BOInvUtils;
 import kassuk.addon.blackout.utils.MovementUtils;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
@@ -409,6 +410,8 @@ public class ElytraFlyPlus extends BlackOutModule {
     private float infinitePitch;
 
     private boolean fireworkBindPressed;
+    private final Vec3d dirScratch = new Vec3d(0, 0, 0);
+    private final Vec3d rotScratch = new Vec3d(0, 0, 0);
 
     @Override
     public void onActivate() {
@@ -528,6 +531,7 @@ public class ElytraFlyPlus extends BlackOutModule {
     @EventHandler
     private void onTravelPre(TravelEvent.Pre event) {
         if (mc.player == null || mc.world == null) return;
+        if (isMovementSyncEnabled()) return;
 
         if (mode.get() == FlyMode.Bounce && hasElytra) {
             prevPitchApplied = true;
@@ -542,7 +546,7 @@ public class ElytraFlyPlus extends BlackOutModule {
 
     @EventHandler
     private void onTravelPost(TravelEvent.Post event) {
-        if (mc.player == null || !prevPitchApplied) return;
+        if (mc.player == null || !prevPitchApplied || isMovementSyncEnabled()) return;
 
         prevPitchApplied = false;
         mc.player.setPitch(prePitch);
@@ -891,7 +895,7 @@ public class ElytraFlyPlus extends BlackOutModule {
         );
 
         if (!yawData.moving) return Vec3d.ZERO;
-        return MovementUtils.horizontalVelocity(moveSpeed, yawData.yaw);
+        return MovementUtils.horizontalVelocity(dirScratch, moveSpeed, yawData.yaw);
     }
 
     private Vec3d getRotationVector(float pitch, float yaw) {
@@ -901,7 +905,11 @@ public class ElytraFlyPlus extends BlackOutModule {
         float i = MathHelper.sin(g);
         float j = MathHelper.cos(f);
         float k = MathHelper.sin(f);
-        return new Vec3d(i * j, -k, h * j);
+
+        ((IMutableVec3d) rotScratch).setX(i * j);
+        ((IMutableVec3d) rotScratch).setY(-k);
+        ((IMutableVec3d) rotScratch).setZ(h * j);
+        return rotScratch;
     }
 
     private void getInfinitePitch() {
@@ -972,6 +980,10 @@ public class ElytraFlyPlus extends BlackOutModule {
 
     private boolean isMovingInput() {
         return mc.player.input.movementForward != 0 || mc.player.input.movementSideways != 0;
+    }
+
+    private boolean isMovementSyncEnabled() {
+        return MovementSync.movementSync();
     }
 
     private boolean shouldPauseLiquid(LiquidMode mode, boolean water) {

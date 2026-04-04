@@ -75,6 +75,7 @@ public class BlackOut extends MeteorAddon {
         modules.add(new KillAuraPlus());
         modules.add(new LightsOut());
         modules.add(new MineESP());
+        modules.add(new MovementSync());
         modules.add(new OffHandPlus());
         modules.add(new PacketFly());
         modules.add(new PacketLogger());

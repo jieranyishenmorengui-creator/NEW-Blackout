@@ -2,6 +2,7 @@ package kassuk.addon.blackout.modules;
 
 import kassuk.addon.blackout.BlackOut;
 import kassuk.addon.blackout.BlackOutModule;
+import kassuk.addon.blackout.utils.MovementUtils;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.mixininterface.IVec3d;
@@ -136,6 +137,7 @@ public class SpeedPlus extends BlackOutModule {
     private double ax = 0;
     private double az = 0;
     private int jumpPhase = 1;
+    private final MovementUtils.MutableYawData yawData = new MovementUtils.MutableYawData();
 
     @Override
     public void onDeactivate() {
@@ -200,7 +202,8 @@ public class SpeedPlus extends BlackOutModule {
             double forward = mc.player.input.movementForward;
             double sideways = mc.player.input.movementSideways;
 
-            double yaw = getYaw(forward, sideways);
+            MovementUtils.resolveYawInto(forward, sideways, mc.player.getYaw(), yawData);
+            move = yawData.moving;
 
             if (mode.get() == SpeedMode.CCStrafe && (!onlyPressed.get() || strafeBind.get().isPressed())) {
                 if (jumpPhase == 4) {
@@ -241,9 +244,9 @@ public class SpeedPlus extends BlackOutModule {
                 motion /= 1.2 + mc.player.getStatusEffect(StatusEffects.SLOWNESS).getAmplifier() * 0.2;
             }
 
-            double x = Math.cos(Math.toRadians(yaw + 90.0f));
+            double x = MovementUtils.xMovement(1, yawData.yaw);
             double y = mc.player.getVelocity().getY();
-            double z = Math.sin(Math.toRadians(yaw + 90.0f));
+            double z = MovementUtils.zMovement(1, yawData.yaw);
 
             switch (mode.get()) {
                 case CCStrafe, Instant -> {
@@ -274,20 +277,6 @@ public class SpeedPlus extends BlackOutModule {
         return mc.player.isOnGround() ? mc.world.getBlockState(new BlockPos((int) mc.player.getX(), (int) Math.ceil(mc.player.getY() - 1), (int) mc.player.getZ())).getBlock().getSlipperiness() : 0.98;
     }
 
-    private double getYaw(double f, double s) {
-        double yaw = mc.player.getYaw();
-        if (f > 0) {
-            move = true;
-            yaw += s > 0 ? -45 : s < 0 ? 45 : 0;
-        } else if (f < 0) {
-            move = true;
-            yaw += s > 0 ? -135 : s < 0 ? 135 : 180;
-        } else {
-            move = s != 0;
-            yaw += s > 0 ? -90 : s < 0 ? 90 : 0;
-        }
-        return yaw;
-    }
 
     public enum SpeedMode {
         CCStrafe,

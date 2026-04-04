@@ -2,6 +2,7 @@ package kassuk.addon.blackout.modules;
 
 import kassuk.addon.blackout.BlackOut;
 import kassuk.addon.blackout.BlackOutModule;
+import kassuk.addon.blackout.utils.MovementUtils;
 import kassuk.addon.blackout.utils.OLEPOSSUtils;
 import meteordevelopment.meteorclient.events.entity.player.PlayerMoveEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
@@ -186,6 +187,7 @@ public class PacketFly extends BlackOutModule {
     private String info = null;
     private final Map<Integer, Vec3d> validPos = new HashMap<>();
     private final List<PlayerMoveC2SPacket> validPackets = new ArrayList<>();
+    private final MovementUtils.MutableYawData yawData = new MovementUtils.MutableYawData();
 
     public boolean moving = false;
 
@@ -224,7 +226,8 @@ public class PacketFly extends BlackOutModule {
 
         boolean shouldAntiKick = antiKick.get() && ticks % antiKickDelay.get() == 0 && !phasing && !onGround();
 
-        double yaw = getYaw();
+        MovementUtils.resolveYawInto(mc.player.input.movementForward, mc.player.input.movementSideways, mc.player.getYaw(), yawData);
+        moving = yawData.moving;
         double motion = semiPhasing ? phaseSpeed.get() : speed.get();
 
         double x = 0, y = 0, z = 0;
@@ -240,8 +243,8 @@ public class PacketFly extends BlackOutModule {
         }
 
         if (moving) {
-            x = Math.cos(Math.toRadians(yaw + 90)) * motion;
-            z = Math.sin(Math.toRadians(yaw + 90)) * motion;
+            x = MovementUtils.xMovement(motion, yawData.yaw);
+            z = MovementUtils.zMovement(motion, yawData.yaw);
         } else {
             if (semiPhasing && !phaseFastVertical.get()) {
                 packetsToSend = Math.min(packetsToSend, 1);
@@ -251,7 +254,12 @@ public class PacketFly extends BlackOutModule {
             }
         }
 
-        Vec3d offset = new Vec3d(0, 0, 0);
+        double offsetX = 0;
+        double offsetY = 0;
+        double offsetZ = 0;
+        double baseX = mc.player.getX();
+        double baseY = mc.player.getY();
+        double baseZ = mc.player.getZ();
         boolean antiKickSent = false;
         for (; packetsToSend >= 1; packetsToSend -= 1) {
             double yOffset;
@@ -262,16 +270,18 @@ public class PacketFly extends BlackOutModule {
                 yOffset = y;
             }
 
-            offset = offset.add(strictVertical.get() && yOffset != 0 ? 0 : x, yOffset, strictVertical.get() && yOffset != 0 ? 0 : z);
+            offsetX += strictVertical.get() && yOffset != 0 ? 0 : x;
+            offsetY += yOffset;
+            offsetZ += strictVertical.get() && yOffset != 0 ? 0 : z;
 
-            send(offset.add(mc.player.getPos()), getBounds(), getOnGround());
+            send(baseX + offsetX, baseY + offsetY, baseZ + offsetZ, getBounds(), getOnGround());
 
             if (x == 0 && z == 0 && y == 0) {
                 break;
             }
         }
 
-        ((IVec3d) e.movement).set(offset.x, offset.y, offset.z);
+        ((IVec3d) e.movement).set(offsetX, offsetY, offsetZ);
 
         packetsToSend = Math.min(packetsToSend, 1);
     }
@@ -354,13 +364,13 @@ public class PacketFly extends BlackOutModule {
         return mc.options.sneakKey.isPressed();
     }
 
-    private void send(Vec3d pos, Vec3d bounds, boolean onGround) {
-        PlayerMoveC2SPacket.PositionAndOnGround normal = new PlayerMoveC2SPacket.PositionAndOnGround(pos.x, pos.y, pos.z, onGround);
-        PlayerMoveC2SPacket.PositionAndOnGround bound = new PlayerMoveC2SPacket.PositionAndOnGround(pos.x + bounds.x, pos.y + bounds.y, pos.z + bounds.z, onGround);
+    private void send(double x, double y, double z, Vec3d bounds, boolean onGround) {
+        PlayerMoveC2SPacket.PositionAndOnGround normal = new PlayerMoveC2SPacket.PositionAndOnGround(x, y, z, onGround);
+        PlayerMoveC2SPacket.PositionAndOnGround bound = new PlayerMoveC2SPacket.PositionAndOnGround(x + bounds.x, y + bounds.y, z + bounds.z, onGround);
 
         validPackets.add(normal);
         sendPacket(normal);
-        validPos.put(id + 1, pos);
+        validPos.put(id + 1, new Vec3d(x, y, z));
 
         validPackets.add(bound);
         sendPacket(bound);
@@ -374,20 +384,4 @@ public class PacketFly extends BlackOutModule {
         }
     }
 
-    private double getYaw() {
-        double f = mc.player.input.movementForward, s = mc.player.input.movementSideways;
-
-        double yaw = mc.player.getYaw();
-        if (f > 0) {
-            moving = true;
-            yaw += s > 0 ? -45 : s < 0 ? 45 : 0;
-        } else if (f < 0) {
-            moving = true;
-            yaw += s > 0 ? -135 : s < 0 ? 135 : 180;
-        } else {
-            moving = s != 0;
-            yaw += s > 0 ? -90 : s < 0 ? 90 : 0;
-        }
-        return yaw;
-    }
 }

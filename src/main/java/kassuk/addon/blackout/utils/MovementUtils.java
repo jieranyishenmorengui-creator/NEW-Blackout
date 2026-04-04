@@ -1,5 +1,6 @@
 package kassuk.addon.blackout.utils;
 
+import kassuk.addon.blackout.mixins.IMutableVec3d;
 import meteordevelopment.meteorclient.mixininterface.IVec3d;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.util.math.Box;
@@ -26,8 +27,35 @@ public class MovementUtils {
         return new YawData(yaw, moving);
     }
 
+    public static MutableYawData resolveYawInto(double forward, double sideways, double baseYaw, MutableYawData out) {
+        double yaw = baseYaw;
+        boolean moving;
+
+        if (forward > 0) {
+            moving = true;
+            yaw += sideways > 0 ? -45 : sideways < 0 ? 45 : 0;
+        } else if (forward < 0) {
+            moving = true;
+            yaw += sideways > 0 ? -135 : sideways < 0 ? 135 : 180;
+        } else {
+            moving = sideways != 0;
+            yaw += sideways > 0 ? -90 : sideways < 0 ? 90 : 0;
+        }
+
+        out.yaw = yaw;
+        out.moving = moving;
+        return out;
+    }
+
     public static Vec3d horizontalVelocity(double speed, double yaw) {
         return new Vec3d(xMovement(speed, yaw), 0, zMovement(speed, yaw));
+    }
+
+    public static Vec3d horizontalVelocity(Vec3d out, double speed, double yaw) {
+        ((IMutableVec3d) out).setX(xMovement(speed, yaw));
+        ((IMutableVec3d) out).setY(0);
+        ((IMutableVec3d) out).setZ(zMovement(speed, yaw));
+        return out;
     }
 
     public static double applySpeedEffects(double baseSpeed, boolean applySneakPenalty) {
@@ -127,5 +155,10 @@ public class MovementUtils {
             this.yaw = yaw;
             this.moving = moving;
         }
+    }
+
+    public static class MutableYawData {
+        public double yaw;
+        public boolean moving;
     }
 }

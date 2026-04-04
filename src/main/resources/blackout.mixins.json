@@ -9,6 +9,7 @@
     "IEntitySetHeadYawS2CPacket",
     "IEntityStatusS2CPacket",
     "IInteractEntityC2SPacket",
+    "IMutableVec3d",
     "IPlayerMoveC2SPacket",
     "IRaycastContext",
     "ISetCameraEntityS2CPacket",
