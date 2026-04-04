@@ -207,7 +207,8 @@ public class RotationSettings extends BlackOutModule {
             case BlockPlace -> blockMode.get();
             case Attacking -> attackMode.get();
             case Mining -> mineMode.get();
-            default -> null;
+            // Other/Use do not have a dedicated group; use a safe default to avoid null-mode crashes.
+            default -> RotationCheckMode.Raytrace;
         };
     }
 

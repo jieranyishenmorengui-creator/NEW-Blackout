@@ -66,6 +66,7 @@ public class BlackOut extends MeteorAddon {
         modules.add(new FastXP());
         modules.add(new FeetESP());
         modules.add(new FlightPlus());
+        modules.add(new Follower());
         modules.add(new Fog());
         modules.add(new ForceSneak());
         modules.add(new HoleFillPlus());

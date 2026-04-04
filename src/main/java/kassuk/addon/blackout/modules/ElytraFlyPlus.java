@@ -11,6 +11,7 @@ import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.mixininterface.IVec3d;
 import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
@@ -888,6 +889,11 @@ public class ElytraFlyPlus extends BlackOutModule {
     }
 
     private Vec3d directionSpeed(double moveSpeed) {
+        Follower follower = Modules.get().get(Follower.class);
+        if (follower != null && follower.isGuiding()) {
+            return MovementUtils.horizontalVelocity(dirScratch, moveSpeed, follower.getGuideYaw());
+        }
+
         MovementUtils.YawData yawData = MovementUtils.resolveYaw(
             mc.player.input.movementForward,
             mc.player.input.movementSideways,
@@ -984,6 +990,10 @@ public class ElytraFlyPlus extends BlackOutModule {
 
     private boolean isMovementSyncEnabled() {
         return MovementSync.movementSync();
+    }
+
+    public boolean isFlightActiveForGuidance() {
+        return isFallFlying();
     }
 
     private boolean shouldPauseLiquid(LiquidMode mode, boolean water) {
