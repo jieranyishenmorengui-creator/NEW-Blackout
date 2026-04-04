@@ -5,7 +5,10 @@ import kassuk.addon.blackout.BlackOutModule;
 import kassuk.addon.blackout.modules.enchantment.AutoEnchantmentStep;
 import kassuk.addon.blackout.modules.enchantment.AutoEnchantmentType;
 import kassuk.addon.blackout.modules.enchantment.AutoEnchantmentXpSource;
+import kassuk.addon.blackout.utils.BOInvUtils;
 import kassuk.addon.blackout.utils.EnchantmentUtils;
+import kassuk.addon.blackout.utils.PlaceData;
+import kassuk.addon.blackout.utils.SettingUtils;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.EnumSetting;
@@ -1176,6 +1179,12 @@ public class AutoEnchantment extends BlackOutModule {
     }
 
     private boolean openNearbyAnvil() {
+        if (anvilPos != null && !isAnvil(mc.world.getBlockState(anvilPos).getBlock())) {
+            if (tryRestoreAnvilAtTrackedPos()) {
+                return true;
+            }
+        }
+
         if (anvilPos == null || !isAnvil(mc.world.getBlockState(anvilPos).getBlock())) {
             anvilPos = findNearestAnvil();
         }
@@ -1228,6 +1237,74 @@ public class AutoEnchantment extends BlackOutModule {
 
     private boolean isAnvil(Block block) {
         return block == Blocks.ANVIL || block == Blocks.CHIPPED_ANVIL || block == Blocks.DAMAGED_ANVIL;
+    }
+
+    private boolean tryRestoreAnvilAtTrackedPos() {
+        if (anvilPos == null) return false;
+
+        PlaceData placeData = SettingUtils.getPlaceData(anvilPos);
+        if (!placeData.valid()) {
+            dbg("铁砧损坏，但当前位置暂时无法补放: " + anvilPos);
+            return false;
+        }
+
+        Hand hand = null;
+        boolean swappedHotbar = false;
+        boolean pickedFromInventory = false;
+
+        if (isAnvilItem(mc.player.getMainHandStack())) {
+            hand = Hand.MAIN_HAND;
+        } else if (isAnvilItem(mc.player.getOffHandStack())) {
+            hand = Hand.OFF_HAND;
+        } else {
+            FindItemResult hotbarAnvil = InvUtils.findInHotbar(this::isAnvilItem);
+            if (hotbarAnvil.found()) {
+                InvUtils.swap(hotbarAnvil.slot(), true);
+                swappedHotbar = true;
+            } else {
+                int invSlot = findMainInventoryAnvilSlot();
+                if (invSlot != -1 && BOInvUtils.pickSwitch(invSlot)) {
+                    pickedFromInventory = true;
+                }
+            }
+
+            if (isAnvilItem(mc.player.getMainHandStack())) {
+                hand = Hand.MAIN_HAND;
+            } else if (isAnvilItem(mc.player.getOffHandStack())) {
+                hand = Hand.OFF_HAND;
+            }
+        }
+
+        if (hand == null) {
+            if (swappedHotbar) InvUtils.swapBack();
+            if (pickedFromInventory) BOInvUtils.pickSwapBack();
+            dbg("铁砧损坏，背包和热栏都没有可补放的铁砧");
+            return false;
+        }
+
+        placeBlock(hand, placeData.pos().toCenterPos(), placeData.dir(), placeData.pos());
+        dbg("检测到铁砧损坏，已尝试自动补放铁砧: " + anvilPos);
+
+        if (swappedHotbar) InvUtils.swapBack();
+        if (pickedFromInventory) BOInvUtils.pickSwapBack();
+
+        setNext(AutoEnchantmentStep.UseAnvil, 4);
+        return true;
+    }
+
+    private int findMainInventoryAnvilSlot() {
+        for (int i = 9; i < 36; i++) {
+            if (isAnvilItem(mc.player.getInventory().getStack(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private boolean isAnvilItem(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return false;
+        Item item = stack.getItem();
+        return item == Items.ANVIL || item == Items.CHIPPED_ANVIL || item == Items.DAMAGED_ANVIL;
     }
 
     private boolean quickMoveInventorySlotToOpenScreen(ScreenHandler handler, int invSlot) {

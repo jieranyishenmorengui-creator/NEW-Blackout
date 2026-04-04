@@ -8,6 +8,44 @@ import net.minecraft.util.math.Vec3d;
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 public class MovementUtils {
+    public static YawData resolveYaw(double forward, double sideways, double baseYaw) {
+        double yaw = baseYaw;
+        boolean moving;
+
+        if (forward > 0) {
+            moving = true;
+            yaw += sideways > 0 ? -45 : sideways < 0 ? 45 : 0;
+        } else if (forward < 0) {
+            moving = true;
+            yaw += sideways > 0 ? -135 : sideways < 0 ? 135 : 180;
+        } else {
+            moving = sideways != 0;
+            yaw += sideways > 0 ? -90 : sideways < 0 ? 90 : 0;
+        }
+
+        return new YawData(yaw, moving);
+    }
+
+    public static Vec3d horizontalVelocity(double speed, double yaw) {
+        return new Vec3d(xMovement(speed, yaw), 0, zMovement(speed, yaw));
+    }
+
+    public static double applySpeedEffects(double baseSpeed, boolean applySneakPenalty) {
+        double speed = baseSpeed;
+
+        if (mc.player.hasStatusEffect(StatusEffects.SPEED)) {
+            speed *= 1.2 + mc.player.getStatusEffect(StatusEffects.SPEED).getAmplifier() * 0.2;
+        }
+        if (mc.player.hasStatusEffect(StatusEffects.SLOWNESS)) {
+            speed /= 1.2 + mc.player.getStatusEffect(StatusEffects.SLOWNESS).getAmplifier() * 0.2;
+        }
+        if (applySneakPenalty && mc.player.isSneaking()) {
+            speed *= 0.3;
+        }
+
+        return speed;
+    }
+
     public static double xMovement(double speed, double yaw) {
         return Math.cos(Math.toRadians(yaw + 90)) * speed;
     }
@@ -15,16 +53,7 @@ public class MovementUtils {
         return Math.sin(Math.toRadians(yaw + 90)) * speed;
     }
     public static double getSpeed(double baseSpeed) {
-        if (mc.player.hasStatusEffect(StatusEffects.SPEED)) {
-            baseSpeed *= 1.2 + mc.player.getStatusEffect(StatusEffects.SPEED).getAmplifier() * 0.2;
-        }
-        if (mc.player.hasStatusEffect(StatusEffects.SLOWNESS)) {
-            baseSpeed /= 1.2 + mc.player.getStatusEffect(StatusEffects.SLOWNESS).getAmplifier() * 0.2;
-        }
-        if (mc.player.isSneaking()) {
-            baseSpeed *= 0.3;
-        }
-        return baseSpeed;
+        return applySpeedEffects(baseSpeed, true);
     }
     public static void moveTowards(Vec3d movement, double baseSpeed, Vec3d vec, int step, int reverseStep) {
         double speed = getSpeed(baseSpeed);
@@ -88,5 +117,15 @@ public class MovementUtils {
             }
         }
         return 0;
+    }
+
+    public static class YawData {
+        public final double yaw;
+        public final boolean moving;
+
+        public YawData(double yaw, boolean moving) {
+            this.yaw = yaw;
+            this.moving = moving;
+        }
     }
 }

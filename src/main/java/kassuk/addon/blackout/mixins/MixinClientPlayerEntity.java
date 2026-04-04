@@ -31,6 +31,7 @@ public abstract class MixinClientPlayerEntity {
         Modules.get().get(SwingModifier.class).startSwing(hand);
     }
 
+
     @Inject(method = "sendMovementPackets", at = @At("HEAD"))
     private void sendPacketsHead(CallbackInfo ci) {
         sent = false;
