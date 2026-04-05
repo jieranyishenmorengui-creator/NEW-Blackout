@@ -235,7 +235,7 @@ public class AutoEnderChest extends BlackOutModule {
     );
     private final Setting<Boolean> autoDisableOnOpen = sgGeneral.add(new BoolSetting.Builder()
         .name("Auto Disable On Open")
-        .description("Disables immediately after an ender chest is opened.")
+        .description("Disables when an ender chest opens (or after looting when Take is enabled).")
         .defaultValue(false)
         .visible(open::get)
         .build()
@@ -443,7 +443,8 @@ public class AutoEnderChest extends BlackOutModule {
 
         if (enderChestOpenAtMs == 0) {
             enderChestOpenAtMs = System.currentTimeMillis();
-            if (autoDisableOnOpen.get()) {
+            // If Take is enabled, defer auto-disable until loot flow finishes.
+            if (autoDisableOnOpen.get() && !take.get()) {
                 reportStep("open-disable", "Ender chest opened, auto-disabling module");
                 toggle();
                 return true;
@@ -480,6 +481,11 @@ public class AutoEnderChest extends BlackOutModule {
                 enderChestOpenAtMs = 0;
                 disableStartMs = System.currentTimeMillis();
                 queueDisableAfterCycle();
+                if (autoDisableOnOpen.get()) {
+                    reportStep("open-disable", "Loot flow finished, auto-disabling module");
+                    toggle();
+                    return true;
+                }
                 return true;
             }
 
@@ -493,6 +499,11 @@ public class AutoEnderChest extends BlackOutModule {
             enderChestOpenAtMs = 0;
             disableStartMs = System.currentTimeMillis();
             queueDisableAfterCycle();
+            if (autoDisableOnOpen.get()) {
+                reportStep("open-disable", "Loot flow finished, auto-disabling module");
+                toggle();
+                return true;
+            }
         }
 
         return true;
