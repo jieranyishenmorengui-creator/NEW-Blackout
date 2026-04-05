@@ -83,6 +83,15 @@ public class ElytraFlyPlus extends BlackOutModule {
         .visible(packet::get)
         .build()
     );
+    private final Setting<Double> packetRecoverMinDownVel = sgGeneral.add(new DoubleSetting.Builder()
+        .name("Packet Recover Min DownVel")
+        .description("Minimum downward velocity required for packet fast recover.")
+        .defaultValue(0.0)
+        .min(0.0)
+        .sliderRange(0.0, 0.3)
+        .visible(() -> packet.get() && packetFastRecover.get())
+        .build()
+    );
     private final Setting<Boolean> setFlag = sgGeneral.add(new BoolSetting.Builder()
         .name("Set Flag")
         .description("Calls startFallFlying locally after packet recast.")
@@ -295,6 +304,31 @@ public class ElytraFlyPlus extends BlackOutModule {
         .description("Freezes Y motion in freeze rule.")
         .defaultValue(true)
         .visible(() -> mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation)
+        .build()
+    );
+    private final Setting<Boolean> freezeMicroFall = sgSafety.add(new BoolSetting.Builder()
+        .name("Freeze Micro Fall")
+        .description("Applies a slight downward drift while freeze vertical lock is active.")
+        .defaultValue(true)
+        .visible(() -> (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
+        .build()
+    );
+    private final Setting<Double> freezeFallSpeed = sgSafety.add(new DoubleSetting.Builder()
+        .name("Freeze Fall Speed")
+        .description("Downward drift speed used by Freeze Micro Fall.")
+        .defaultValue(0.003)
+        .min(0)
+        .sliderRange(0, 0.08)
+        .visible(() -> freezeMicroFall.get() && (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
+        .build()
+    );
+    private final Setting<Double> freezeMicroFallSpeedCap = sgSafety.add(new DoubleSetting.Builder()
+        .name("Freeze Fall Cap")
+        .description("Maximum allowed downward drift speed for Freeze Micro Fall.")
+        .defaultValue(0.08)
+        .min(0)
+        .sliderRange(0, 0.2)
+        .visible(() -> freezeMicroFall.get() && (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
         .build()
     );
     private final Setting<Boolean> freezeHorizontal = sgSafety.add(new BoolSetting.Builder()
@@ -678,7 +712,9 @@ public class ElytraFlyPlus extends BlackOutModule {
             return;
         }
 
-        boolean fastRecover = packetFastRecover.get() && !mc.player.isFallFlying() && mc.player.getVelocity().y < 0;
+        boolean fastRecover = packetFastRecover.get()
+            && !mc.player.isFallFlying()
+            && mc.player.getVelocity().y < -packetRecoverMinDownVel.get();
         if (fastRecover) {
             startElytra(true);
             if (mc.player.isFallFlying()) {
@@ -875,7 +911,7 @@ public class ElytraFlyPlus extends BlackOutModule {
 
     private void applyFreeze(PlayerMoveEvent event) {
         double x = freezeHorizontal.get() ? 0 : event.movement.x;
-        double y = freezeVertical.get() ? 0 : event.movement.y;
+        double y = getFreezeVerticalMotion(event.movement.y);
         double z = freezeHorizontal.get() ? 0 : event.movement.z;
 
         ((IVec3d) event.movement).set(x, y, z);
@@ -883,9 +919,17 @@ public class ElytraFlyPlus extends BlackOutModule {
         Vec3d velocity = mc.player.getVelocity();
         ((IVec3d) mc.player.getVelocity()).set(
             freezeHorizontal.get() ? 0 : velocity.x,
-            freezeVertical.get() ? 0 : velocity.y,
+            getFreezeVerticalMotion(velocity.y),
             freezeHorizontal.get() ? 0 : velocity.z
         );
+    }
+
+    private double getFreezeVerticalMotion(double originalY) {
+        if (!freezeVertical.get()) return originalY;
+        if (!freezeMicroFall.get() || !isFallFlying()) return 0;
+        if (mc.options.jumpKey.isPressed()) return 0;
+        if (mc.options.sneakKey.isPressed()) return -sneakDownSpeed.get();
+        return -Math.min(Math.abs(freezeFallSpeed.get()), Math.abs(freezeMicroFallSpeedCap.get()));
     }
 
     private void applySimpleControl(PlayerMoveEvent event) {
