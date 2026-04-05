@@ -54,6 +54,7 @@ public class BlackOut extends MeteorAddon {
         modules.add(new Automation());
         modules.add(new AutoMend());
         modules.add(new AutoRegear());
+        modules.add(new AutoEnderChest());
         modules.add(new AutoMine());
         modules.add(new AutoMoan());
         modules.add(new AutoPearl());

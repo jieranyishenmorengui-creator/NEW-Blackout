@@ -311,6 +311,7 @@ public class AutoRegear extends BlackOutModule {
     private long placeConfirmUntilMs;
     private boolean pendingHotbarSwapRestore;
     private boolean pendingInvSwitchRestore;
+    private boolean pendingPickSwitchRestore;
     private long lastDebugMs;
     private String lastDebugKey;
     private int rotateFailStreak;
@@ -334,6 +335,7 @@ public class AutoRegear extends BlackOutModule {
         placeConfirmUntilMs = 0;
         pendingHotbarSwapRestore = false;
         pendingInvSwitchRestore = false;
+        pendingPickSwitchRestore = false;
         lastDebugMs = 0;
         lastDebugKey = "";
         rotateFailStreak = 0;
@@ -351,11 +353,8 @@ public class AutoRegear extends BlackOutModule {
         shulkerOpenAtMs = 0;
         regearPauseUntilMs = 0;
         disableAfterCycleAtMs = 0;
-        pendingPlaceAfterSwitchAtMs = 0;
-        pendingSwitchRetryAtMs = 0;
+        restorePendingSwitches();
         placeConfirmUntilMs = 0;
-        pendingHotbarSwapRestore = false;
-        pendingInvSwitchRestore = false;
         rotateFailStreak = 0;
         reportStep("deactivate", "已关闭自动补给");
     }
@@ -363,6 +362,14 @@ public class AutoRegear extends BlackOutModule {
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.world == null) return;
+
+        // Recover from stale inventory transactions shared across modules.
+        if (BOInvUtils.resetIfStale(900)) {
+            pendingInvSwitchRestore = false;
+            pendingPickSwitchRestore = false;
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+        }
 
         handleAutoMineDisable();
 
@@ -534,28 +541,49 @@ public class AutoRegear extends BlackOutModule {
     private boolean tryPlaceShulker() {
         long now = System.currentTimeMillis();
 
+        if (!isCursorClear()) {
+            disableStartMs = now;
+            return false;
+        }
+
         FindItemResult result = findShulker();
         if (!result.found()) {
             reportStep("place-no-shulker", "放置失败：未找到潜影盒");
             return false;
         }
 
-        if (result.isHotbar()) {
+        if (result.isHotbar() && !pendingHotbarSwapRestore) {
             // Hotbar path must not be blocked by stale inventory-switch state.
+            if (pendingInvSwitchRestore) BOInvUtils.swapBack();
+            if (pendingPickSwitchRestore) BOInvUtils.pickSwapBack();
             pendingInvSwitchRestore = false;
-            pendingPlaceAfterSwitchAtMs = 0;
-            pendingSwitchRetryAtMs = 0;
+            pendingPickSwitchRestore = false;
         }
 
         boolean holdingShulker = isHoldingShulker() || isOffhandShulker();
-        if (holdingShulker) {
-            pendingPlaceAfterSwitchAtMs = 0;
-            pendingSwitchRetryAtMs = 0;
-            pendingInvSwitchRestore = false;
+        if (!holdingShulker && pendingPlaceAfterSwitchAtMs > now) {
+            disableStartMs = now;
+            return false;
+        }
+        if (!holdingShulker && pendingSwitchRetryAtMs > now) {
+            disableStartMs = now;
+            return false;
         }
 
-        if (!holdingShulker && pendingPlaceAfterSwitchAtMs > now) return false;
-        if (!holdingShulker && pendingSwitchRetryAtMs > now) return false;
+        // Keep one hotbar switch attempt alive for a full retry window before re-swapping.
+        if (!holdingShulker && pendingHotbarSwapRestore && now < pendingSwitchRetryAtMs) {
+            disableStartMs = now;
+            return false;
+        }
+        if (!holdingShulker && pendingHotbarSwapRestore && now >= pendingSwitchRetryAtMs) {
+            pendingHotbarSwapRestore = false;
+        }
+
+        // Respect other BOInvUtils owners (e.g. ElytraFly firework/armor routines).
+        if (!holdingShulker && BOInvUtils.isBusy() && !pendingInvSwitchRestore && !pendingPickSwitchRestore) {
+            disableStartMs = now;
+            return false;
+        }
 
         PlaceData data = findPlacePos();
         if (data == null || !data.valid()) {
@@ -567,19 +595,25 @@ public class AutoRegear extends BlackOutModule {
         boolean switched = hand != null;
         boolean usedHotbarSwap = pendingHotbarSwapRestore;
         boolean usedInvSwitch = pendingInvSwitchRestore;
-        boolean usedPickSwitch = false;
+        boolean usedPickSwitch = pendingPickSwitchRestore;
+        boolean switchPending = false;
 
         if (!switched) {
             switched = switch (switchMode.get()) {
                 case Disabled -> false;
                 case Silent, Normal -> {
                     if (result.isHotbar()) {
+                        if (pendingHotbarSwapRestore) {
+                            switchPending = true;
+                            yield false;
+                        }
                         if (mc.player.getInventory().selectedSlot != result.slot()) {
                             InvUtils.swap(result.slot(), true);
                             reportStep("switch-hotbar", "切换到热栏潜影盒槽位: " + result.slot());
                             pendingHotbarSwapRestore = true;
                             pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
                             pendingSwitchRetryAtMs = now + switchRetryDelay.get();
+                            switchPending = true;
                             yield false;
                         }
                         yield true;
@@ -588,8 +622,10 @@ public class AutoRegear extends BlackOutModule {
                         usedPickSwitch = BOInvUtils.pickSwitch(result.slot());
                         if (usedPickSwitch) {
                             reportStep("switch-inv", "从背包切出潜影盒: " + result.slot());
+                            pendingPickSwitchRestore = true;
                             pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
                             pendingSwitchRetryAtMs = now + switchRetryDelay.get();
+                            switchPending = true;
                         }
                         // Wait one sync window before attempting to place with the moved item.
                         yield false;
@@ -600,8 +636,10 @@ public class AutoRegear extends BlackOutModule {
                     usedPickSwitch = BOInvUtils.pickSwitch(result.slot());
                     if (usedPickSwitch) {
                         reportStep("switch-pick", "PickSilent切换潜影盒: " + result.slot());
+                        pendingPickSwitchRestore = true;
                         pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
                         pendingSwitchRetryAtMs = now + switchRetryDelay.get();
+                        switchPending = true;
                     }
                     yield false;
                 }
@@ -612,6 +650,7 @@ public class AutoRegear extends BlackOutModule {
                         pendingInvSwitchRestore = true;
                         pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
                         pendingSwitchRetryAtMs = now + switchRetryDelay.get();
+                        switchPending = true;
                     }
                     // Wait one sync window before attempting to place with the switched item.
                     yield false;
@@ -620,22 +659,31 @@ public class AutoRegear extends BlackOutModule {
         }
 
         if (!switched) {
+            if (switchPending || pendingPlaceAfterSwitchAtMs > now || pendingSwitchRetryAtMs > now) {
+                disableStartMs = now;
+                return false;
+            }
+
             reportStep("switch-fail", "切换失败：当前模式无法拿到潜影盒");
             return false;
         }
 
-        if (pendingPlaceAfterSwitchAtMs > System.currentTimeMillis()) return false;
+        if (pendingPlaceAfterSwitchAtMs > System.currentTimeMillis()) {
+            disableStartMs = now;
+            return false;
+        }
 
         if (hand == null) {
             hand = isHoldingShulker() ? Hand.MAIN_HAND : isOffhandShulker() ? Hand.OFF_HAND : null;
             if (hand == null) {
                 reportStep("place-no-hand", "放置失败：切换后手上仍没有潜影盒");
                 pendingSwitchRetryAtMs = System.currentTimeMillis() + switchRetryDelay.get();
+                disableStartMs = now;
                 return false;
             }
         }
 
-        Hand useHand = hand != null ? hand : Hand.MAIN_HAND;
+        Hand useHand = hand != null ? Hand.MAIN_HAND == hand ? Hand.MAIN_HAND : Hand.OFF_HAND : Hand.MAIN_HAND;
         double placePriority = usedHotbarSwap || usedInvSwitch || usedPickSwitch ? priority + 5.0 : priority;
         boolean rotated = !rotate.get() || Managers.ROTATION.start(data.pos(), placePriority, RotationType.BlockPlace, Objects.hash(name + "-place"));
         if (!rotated) {
@@ -650,15 +698,13 @@ public class AutoRegear extends BlackOutModule {
                 lastPlaceMs = System.currentTimeMillis();
                 placeConfirmUntilMs = lastPlaceMs + placeConfirmDelay.get();
                 rotateFailStreak = 0;
-                restoreSwitch(hand == null || usedHotbarSwap || usedInvSwitch || usedPickSwitch, usedHotbarSwap, usedInvSwitch, usedPickSwitch);
+                restoreSwitch(usedHotbarSwap || usedInvSwitch || usedPickSwitch, usedHotbarSwap, usedInvSwitch, usedPickSwitch);
                 return true;
             }
 
             pendingPlaceAfterSwitchAtMs = System.currentTimeMillis() + rotateRetryDelay.get();
-            // Keep inventory switch active until place succeeds to avoid invSwitch/swapBack flicker.
-            if (!usedInvSwitch && !usedPickSwitch) {
-                restoreSwitch(hand == null, false, false, false);
-            }
+            // Keep switch state active until place succeeds; avoids hotbar swap flicker loops.
+            disableStartMs = now;
             return false;
         }
 
@@ -672,45 +718,9 @@ public class AutoRegear extends BlackOutModule {
         placeConfirmUntilMs = lastPlaceMs + placeConfirmDelay.get();
 
         if (rotate.get()) Managers.ROTATION.end(Objects.hash(name + "-place"));
-        restoreSwitch(hand == null || usedHotbarSwap || usedInvSwitch || usedPickSwitch, usedHotbarSwap, usedInvSwitch, usedPickSwitch);
+        restoreSwitch(usedHotbarSwap || usedInvSwitch || usedPickSwitch, usedHotbarSwap, usedInvSwitch, usedPickSwitch);
 
         return true;
-    }
-
-    private void restoreSwitch(boolean shouldRestore, boolean usedHotbarSwap, boolean usedInvSwitch, boolean usedPickSwitch) {
-        if (!shouldRestore) return;
-
-        if (usedHotbarSwap) {
-            InvUtils.swapBack();
-            pendingPlaceAfterSwitchAtMs = 0;
-            pendingSwitchRetryAtMs = 0;
-            pendingHotbarSwapRestore = false;
-            return;
-        }
-
-        if (usedInvSwitch) {
-            BOInvUtils.swapBack();
-            pendingInvSwitchRestore = false;
-            pendingPlaceAfterSwitchAtMs = 0;
-            return;
-        }
-        if (usedPickSwitch) {
-            BOInvUtils.pickSwapBack();
-            pendingPlaceAfterSwitchAtMs = 0;
-            pendingSwitchRetryAtMs = 0;
-            return;
-        }
-
-        pendingPlaceAfterSwitchAtMs = 0;
-        pendingSwitchRetryAtMs = 0;
-
-        switch (switchMode.get()) {
-            case Silent -> InvUtils.swapBack();
-            case PickSilent -> BOInvUtils.pickSwapBack();
-            case InvSwitch -> BOInvUtils.swapBack();
-            default -> {
-            }
-        }
     }
 
     private FindItemResult findShulker() {
@@ -835,6 +845,52 @@ public class AutoRegear extends BlackOutModule {
             }
         }
         return false;
+    }
+
+    private void restoreSwitch(boolean shouldRestore, boolean usedHotbarSwap, boolean usedInvSwitch, boolean usedPickSwitch) {
+        if (!shouldRestore) return;
+
+        if (usedHotbarSwap) {
+            InvUtils.swapBack();
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+            pendingHotbarSwapRestore = false;
+            return;
+        }
+
+        if (usedInvSwitch) {
+            BOInvUtils.swapBack();
+            pendingInvSwitchRestore = false;
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+            return;
+        }
+        if (usedPickSwitch) {
+            BOInvUtils.pickSwapBack();
+            pendingPickSwitchRestore = false;
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+            return;
+        }
+
+        pendingPlaceAfterSwitchAtMs = 0;
+        pendingSwitchRetryAtMs = 0;
+    }
+
+    private void restorePendingSwitches() {
+        if (pendingHotbarSwapRestore) InvUtils.swapBack();
+        if (pendingInvSwitchRestore) BOInvUtils.swapBack();
+        if (pendingPickSwitchRestore) BOInvUtils.pickSwapBack();
+
+        pendingHotbarSwapRestore = false;
+        pendingInvSwitchRestore = false;
+        pendingPickSwitchRestore = false;
+        pendingPlaceAfterSwitchAtMs = 0;
+        pendingSwitchRetryAtMs = 0;
+    }
+
+    private boolean isCursorClear() {
+        return mc.player != null && mc.player.currentScreenHandler.getCursorStack().isEmpty();
     }
 
     private void quickMove(ScreenHandler handler, int slotId) {
