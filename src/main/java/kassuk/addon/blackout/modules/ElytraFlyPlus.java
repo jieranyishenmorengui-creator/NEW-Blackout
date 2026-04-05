@@ -681,7 +681,15 @@ public class ElytraFlyPlus extends BlackOutModule {
         boolean fastRecover = packetFastRecover.get() && !mc.player.isFallFlying() && mc.player.getVelocity().y < 0;
         if (fastRecover) {
             startElytra(true);
+            if (mc.player.isFallFlying()) {
+                if (shouldUseAutoFirework(alienSpeed) && canUseFireworkNow() && useFirework()) {
+                    lastFireworkMs = System.currentTimeMillis();
+                }
+                packetDelayInt = 0;
+                return;
+            }
         }
+
 
         packetDelayInt++;
         if (!fastRecover && packetDelayInt <= packetDelay.get()) return;
@@ -698,10 +706,10 @@ public class ElytraFlyPlus extends BlackOutModule {
         if (hotbarElytra.found()) {
             mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, hotbarElytra.slot(), SlotActionType.SWAP, mc.player);
             startElytra(true);
-            if (autoFireworkNow && useFirework()) {
+            mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, hotbarElytra.slot(), SlotActionType.SWAP, mc.player);
+            if (autoFireworkNow && canUseFireworkNow() && useFirework()) {
                 lastFireworkMs = System.currentTimeMillis();
             }
-            mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, hotbarElytra.slot(), SlotActionType.SWAP, mc.player);
             packetDelayInt = 0;
             return;
         }
@@ -721,13 +729,12 @@ public class ElytraFlyPlus extends BlackOutModule {
         mc.interactionManager.clickSlot(handler.syncId, handlerSlot, 0, SlotActionType.PICKUP, mc.player);
         mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, 0, SlotActionType.PICKUP, mc.player);
         startElytra(true);
-
-        if (autoFireworkNow && useFirework()) {
-            lastFireworkMs = System.currentTimeMillis();
-        }
-
         mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, 0, SlotActionType.PICKUP, mc.player);
         mc.interactionManager.clickSlot(handler.syncId, handlerSlot, 0, SlotActionType.PICKUP, mc.player);
+
+        if (autoFireworkNow && canUseFireworkNow() && useFirework()) {
+            lastFireworkMs = System.currentTimeMillis();
+        }
 
         packetDelayInt = 0;
     }
@@ -765,6 +772,7 @@ public class ElytraFlyPlus extends BlackOutModule {
 
     private boolean useFirework() {
         if (mc.player == null || mc.world == null) return false;
+        if (!isCursorClear()) return false;
 
         if (onlyOne.get()) {
             for (Entity entity : mc.world.getEntities()) {
@@ -799,6 +807,14 @@ public class ElytraFlyPlus extends BlackOutModule {
         boolean ok = interactFirework(Hand.MAIN_HAND);
         BOInvUtils.swapBack();
         return ok;
+    }
+
+    private boolean isCursorClear() {
+        return mc.player != null && mc.player.currentScreenHandler.getCursorStack().isEmpty();
+    }
+
+    private boolean canUseFireworkNow() {
+        return isCursorClear() && !BOInvUtils.isBusy();
     }
 
     private boolean interactFirework(Hand hand) {
