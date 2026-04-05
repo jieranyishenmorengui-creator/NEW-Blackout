@@ -52,6 +52,7 @@ import static kassuk.addon.blackout.utils.OLEPOSSUtils.replaceable;
  */
 public class AutoRegear extends BlackOutModule {
     private static final Map<Integer, List<BlockPos>> SPHERE_OFFSET_CACHE = new HashMap<>();
+    private static final String INV_OWNER = "AutoRegear";
 
     public AutoRegear() {
         super(BlackOut.BLACKOUT, "Auto Regear", "Places, opens, and loots nearby shulker boxes.");
@@ -318,6 +319,14 @@ public class AutoRegear extends BlackOutModule {
 
     @Override
     public void onActivate() {
+        AutoEnderChest autoEnderChest = Modules.get().get(AutoEnderChest.class);
+        if (autoEnderChest != null && autoEnderChest.isActive()) {
+            autoEnderChest.forceCleanupSwitchState();
+            autoEnderChest.toggle();
+        }
+
+        BOInvUtils.claimOwner(INV_OWNER);
+
         opened.clear();
         placedPos = null;
         openingPos = null;
@@ -353,15 +362,38 @@ public class AutoRegear extends BlackOutModule {
         shulkerOpenAtMs = 0;
         regearPauseUntilMs = 0;
         disableAfterCycleAtMs = 0;
-        restorePendingSwitches();
+        forceCleanupSwitchState();
         placeConfirmUntilMs = 0;
         rotateFailStreak = 0;
         reportStep("deactivate", "已关闭自动补给");
     }
 
+    public void forceCleanupSwitchState() {
+        restorePendingSwitches();
+        BOInvUtils.clearOwnedState(INV_OWNER);
+        BOInvUtils.pushCooldown(140);
+        BOInvUtils.releaseOwner(INV_OWNER);
+    }
+
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.world == null) return;
+
+        AutoEnderChest autoEnderChest = Modules.get().get(AutoEnderChest.class);
+        if (autoEnderChest != null && autoEnderChest.isActive()) {
+            if (pendingHotbarSwapRestore || pendingInvSwitchRestore || pendingPickSwitchRestore) {
+                forceCleanupSwitchState();
+            }
+            return;
+        }
+
+        if (!BOInvUtils.claimOwner(INV_OWNER)) {
+            if (pendingHotbarSwapRestore || pendingInvSwitchRestore || pendingPickSwitchRestore) {
+                forceCleanupSwitchState();
+            }
+            reportStep("owner-block", "库存控制被占用: " + BOInvUtils.explainOwnerBlock(INV_OWNER) + " | " + BOInvUtils.getDebugState());
+            return;
+        }
 
         // Recover from stale inventory transactions shared across modules.
         if (BOInvUtils.resetIfStale(900)) {
@@ -384,6 +416,12 @@ public class AutoRegear extends BlackOutModule {
         }
 
         if (smart.get()) updateNeed();
+
+        if (smart.get() && take.get() && hasAnyNeed() && !hasReceivableNeed()) {
+            reportStep("take-blocked", "背包已满且无法接收当前所需物资，等待空位");
+            disableStartMs = System.currentTimeMillis();
+            return;
+        }
 
         opened.removeIf(pos -> !(mc.world.getBlockState(pos).getBlock() instanceof net.minecraft.block.ShulkerBoxBlock));
 
@@ -447,19 +485,38 @@ public class AutoRegear extends BlackOutModule {
         if (!take.get()) return true;
 
         boolean movedAny = false;
+        boolean blockedByInventory = false;
         int moved = 0;
         for (int i = 0; i < 27; i++) {
             if (moved >= takeSpeed.get()) break;
             Slot slot = shulker.getSlot(i);
             if (slot.getStack().isEmpty()) continue;
-            if (smart.get() && !needSteal(slot.getStack())) continue;
+            int needIndex = smart.get() ? getNeedIndex(slot.getStack()) : -1;
+            if (smart.get() && needIndex == -1) continue;
 
+            if (smart.get() && !canReceiveStack(slot.getStack())) {
+                blockedByInventory = true;
+                continue;
+            }
+
+            int movedCount = slot.getStack().getCount();
             quickMove(shulker, i);
+            if (smart.get()) dec(needIndex, movedCount);
             movedAny = true;
             moved++;
         }
 
         if (!movedAny) {
+            if (blockedByInventory && !hasReceivableNeed()) {
+                reportStep("take-full", "背包对剩余需求已无接收空间，关闭潜影盒");
+                mc.player.closeHandledScreen();
+                wasOpen = false;
+                shulkerOpenAtMs = 0;
+                disableStartMs = System.currentTimeMillis();
+                queueDisableAfterCycle();
+                return true;
+            }
+
             if (System.currentTimeMillis() - shulkerOpenAtMs < takeGrace.get()) {
                 reportStep("take-wait", "已开盒，等待内容同步后再拿取");
                 return true;
@@ -552,35 +609,38 @@ public class AutoRegear extends BlackOutModule {
             return false;
         }
 
-        if (result.isHotbar() && !pendingHotbarSwapRestore) {
+        if (result.isHotbar() && !pendingInvSwitchRestore && !pendingPickSwitchRestore) {
             // Hotbar path must not be blocked by stale inventory-switch state.
-            if (pendingInvSwitchRestore) BOInvUtils.swapBack();
-            if (pendingPickSwitchRestore) BOInvUtils.pickSwapBack();
+            if (pendingInvSwitchRestore) BOInvUtils.swapBack(INV_OWNER);
+            if (pendingPickSwitchRestore) BOInvUtils.pickSwapBack(INV_OWNER);
             pendingInvSwitchRestore = false;
             pendingPickSwitchRestore = false;
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+        } else if (result.isHotbar()) {
+            reportStep("switch-hold", "检测到热栏潜影盒，但仍保持已有背包切换事务，避免来回闪烁");
         }
 
         boolean holdingShulker = isHoldingShulker() || isOffhandShulker();
+        if (holdingShulker) {
+            pendingPlaceAfterSwitchAtMs = 0;
+            pendingSwitchRetryAtMs = 0;
+        }
+
         if (!holdingShulker && pendingPlaceAfterSwitchAtMs > now) {
+            reportStep("place-wait-sync", "等待切换同步: " + (pendingPlaceAfterSwitchAtMs - now) + "ms");
             disableStartMs = now;
             return false;
         }
         if (!holdingShulker && pendingSwitchRetryAtMs > now) {
+            reportStep("place-wait-retry", "等待切换重试: " + (pendingSwitchRetryAtMs - now) + "ms");
             disableStartMs = now;
             return false;
-        }
-
-        // Keep one hotbar switch attempt alive for a full retry window before re-swapping.
-        if (!holdingShulker && pendingHotbarSwapRestore && now < pendingSwitchRetryAtMs) {
-            disableStartMs = now;
-            return false;
-        }
-        if (!holdingShulker && pendingHotbarSwapRestore && now >= pendingSwitchRetryAtMs) {
-            pendingHotbarSwapRestore = false;
         }
 
         // Respect other BOInvUtils owners (e.g. ElytraFly firework/armor routines).
         if (!holdingShulker && BOInvUtils.isBusy() && !pendingInvSwitchRestore && !pendingPickSwitchRestore) {
+            reportStep("place-busy", "切换被其他事务占用: " + BOInvUtils.getDebugState());
             disableStartMs = now;
             return false;
         }
@@ -603,10 +663,6 @@ public class AutoRegear extends BlackOutModule {
                 case Disabled -> false;
                 case Silent, Normal -> {
                     if (result.isHotbar()) {
-                        if (pendingHotbarSwapRestore) {
-                            switchPending = true;
-                            yield false;
-                        }
                         if (mc.player.getInventory().selectedSlot != result.slot()) {
                             InvUtils.swap(result.slot(), true);
                             reportStep("switch-hotbar", "切换到热栏潜影盒槽位: " + result.slot());
@@ -619,13 +675,15 @@ public class AutoRegear extends BlackOutModule {
                         yield true;
                     }
                     if (inventoryShulkerFallback.get()) {
-                        usedPickSwitch = BOInvUtils.pickSwitch(result.slot());
+                        usedPickSwitch = BOInvUtils.pickSwitch(INV_OWNER, result.slot());
                         if (usedPickSwitch) {
                             reportStep("switch-inv", "从背包切出潜影盒: " + result.slot());
                             pendingPickSwitchRestore = true;
                             pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
                             pendingSwitchRetryAtMs = now + switchRetryDelay.get();
                             switchPending = true;
+                        } else {
+                            reportStep("switch-fail-pick", "背包Pick切换失败: " + BOInvUtils.getDebugState());
                         }
                         // Wait one sync window before attempting to place with the moved item.
                         yield false;
@@ -633,24 +691,28 @@ public class AutoRegear extends BlackOutModule {
                     yield false;
                 }
                 case PickSilent -> {
-                    usedPickSwitch = BOInvUtils.pickSwitch(result.slot());
+                    usedPickSwitch = BOInvUtils.pickSwitch(INV_OWNER, result.slot());
                     if (usedPickSwitch) {
                         reportStep("switch-pick", "PickSilent切换潜影盒: " + result.slot());
                         pendingPickSwitchRestore = true;
                         pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
                         pendingSwitchRetryAtMs = now + switchRetryDelay.get();
                         switchPending = true;
+                    } else {
+                        reportStep("switch-fail-picksilent", "PickSilent切换失败: " + BOInvUtils.getDebugState());
                     }
                     yield false;
                 }
                 case InvSwitch -> {
-                    usedInvSwitch = BOInvUtils.invSwitch(result.slot());
+                    usedInvSwitch = BOInvUtils.invSwitch(INV_OWNER, result.slot());
                     if (usedInvSwitch) {
                         reportStep("switch-invswap", "InvSwitch切换潜影盒: " + result.slot());
                         pendingInvSwitchRestore = true;
                         pendingPlaceAfterSwitchAtMs = now + switchSyncDelay.get();
                         pendingSwitchRetryAtMs = now + switchRetryDelay.get();
                         switchPending = true;
+                    } else {
+                        reportStep("switch-fail-invswitch", "InvSwitch切换失败: " + BOInvUtils.getDebugState());
                     }
                     // Wait one sync window before attempting to place with the switched item.
                     yield false;
@@ -683,7 +745,7 @@ public class AutoRegear extends BlackOutModule {
             }
         }
 
-        Hand useHand = hand != null ? Hand.MAIN_HAND == hand ? Hand.MAIN_HAND : Hand.OFF_HAND : Hand.MAIN_HAND;
+        Hand useHand = hand != null ? hand : Hand.MAIN_HAND;
         double placePriority = usedHotbarSwap || usedInvSwitch || usedPickSwitch ? priority + 5.0 : priority;
         boolean rotated = !rotate.get() || Managers.ROTATION.start(data.pos(), placePriority, RotationType.BlockPlace, Objects.hash(name + "-place"));
         if (!rotated) {
@@ -859,14 +921,14 @@ public class AutoRegear extends BlackOutModule {
         }
 
         if (usedInvSwitch) {
-            BOInvUtils.swapBack();
+            BOInvUtils.swapBack(INV_OWNER);
             pendingInvSwitchRestore = false;
             pendingPlaceAfterSwitchAtMs = 0;
             pendingSwitchRetryAtMs = 0;
             return;
         }
         if (usedPickSwitch) {
-            BOInvUtils.pickSwapBack();
+            BOInvUtils.pickSwapBack(INV_OWNER);
             pendingPickSwitchRestore = false;
             pendingPlaceAfterSwitchAtMs = 0;
             pendingSwitchRetryAtMs = 0;
@@ -879,8 +941,8 @@ public class AutoRegear extends BlackOutModule {
 
     private void restorePendingSwitches() {
         if (pendingHotbarSwapRestore) InvUtils.swapBack();
-        if (pendingInvSwitchRestore) BOInvUtils.swapBack();
-        if (pendingPickSwitchRestore) BOInvUtils.pickSwapBack();
+        if (pendingInvSwitchRestore) BOInvUtils.swapBack(INV_OWNER);
+        if (pendingPickSwitchRestore) BOInvUtils.pickSwapBack(INV_OWNER);
 
         pendingHotbarSwapRestore = false;
         pendingInvSwitchRestore = false;
@@ -977,33 +1039,88 @@ public class AutoRegear extends BlackOutModule {
         return 0;
     }
 
-    private boolean needSteal(ItemStack stack) {
+    private int getNeedIndex(ItemStack stack) {
         Item item = stack.getItem();
 
-        if (item == Items.END_CRYSTAL && need[0] > 0) return dec(0, stack.getCount());
-        if (item == Items.EXPERIENCE_BOTTLE && need[1] > 0) return dec(1, stack.getCount());
-        if (item == Items.TOTEM_OF_UNDYING && need[2] > 0) return dec(2, stack.getCount());
-        if (item == Items.ENCHANTED_GOLDEN_APPLE && need[3] > 0) return dec(3, stack.getCount());
-        if (item == Items.GOLDEN_APPLE && need[3] > 0) return dec(3, stack.getCount());
-        if (item == Blocks.OBSIDIAN.asItem() && need[4] > 0) return dec(4, stack.getCount());
-        if (item == Blocks.COBWEB.asItem() && need[5] > 0) return dec(5, stack.getCount());
-        if (item == Blocks.GLOWSTONE.asItem() && need[6] > 0) return dec(6, stack.getCount());
-        if (item == Blocks.RESPAWN_ANCHOR.asItem() && need[7] > 0) return dec(7, stack.getCount());
-        if (item == Items.ENDER_PEARL && need[8] > 0) return dec(8, stack.getCount());
-        if (item instanceof BlockItem bi && bi.getBlock() == Blocks.PISTON && need[9] > 0) return dec(9, stack.getCount());
-        if (item instanceof BlockItem bi && bi.getBlock() == Blocks.STICKY_PISTON && need[9] > 0) return dec(9, stack.getCount());
-        if (item == Blocks.REDSTONE_BLOCK.asItem() && need[10] > 0) return dec(10, stack.getCount());
-        if (item instanceof BlockItem bi && bi.getBlock() instanceof BedBlock && need[11] > 0) return dec(11, stack.getCount());
+        if (item == Items.END_CRYSTAL && need[0] > 0) return 0;
+        if (item == Items.EXPERIENCE_BOTTLE && need[1] > 0) return 1;
+        if (item == Items.TOTEM_OF_UNDYING && need[2] > 0) return 2;
+        if (item == Items.ENCHANTED_GOLDEN_APPLE && need[3] > 0) return 3;
+        if (item == Items.GOLDEN_APPLE && need[3] > 0) return 3;
+        if (item == Blocks.OBSIDIAN.asItem() && need[4] > 0) return 4;
+        if (item == Blocks.COBWEB.asItem() && need[5] > 0) return 5;
+        if (item == Blocks.GLOWSTONE.asItem() && need[6] > 0) return 6;
+        if (item == Blocks.RESPAWN_ANCHOR.asItem() && need[7] > 0) return 7;
+        if (item == Items.ENDER_PEARL && need[8] > 0) return 8;
+        if (item instanceof BlockItem bi && bi.getBlock() == Blocks.PISTON && need[9] > 0) return 9;
+        if (item instanceof BlockItem bi && bi.getBlock() == Blocks.STICKY_PISTON && need[9] > 0) return 9;
+        if (item == Blocks.REDSTONE_BLOCK.asItem() && need[10] > 0) return 10;
+        if (item instanceof BlockItem bi && bi.getBlock() instanceof BedBlock && need[11] > 0) return 11;
 
         if (item == Items.SPLASH_POTION) {
             PotionContentsComponent comp = stack.getOrDefault(DataComponentTypes.POTION_CONTENTS, PotionContentsComponent.DEFAULT);
             for (StatusEffectInstance effect : comp.getEffects()) {
-                if (effect.getEffectType() == StatusEffects.SPEED && need[12] > 0) return dec(12, stack.getCount());
-                if (effect.getEffectType() == StatusEffects.RESISTANCE && need[13] > 0) return dec(13, stack.getCount());
-                if (effect.getEffectType() == StatusEffects.STRENGTH && need[14] > 0) return dec(14, stack.getCount());
+                if (effect.getEffectType() == StatusEffects.SPEED && need[12] > 0) return 12;
+                if (effect.getEffectType() == StatusEffects.RESISTANCE && need[13] > 0) return 13;
+                if (effect.getEffectType() == StatusEffects.STRENGTH && need[14] > 0) return 14;
             }
         }
 
+        return -1;
+    }
+
+    private boolean hasAnyNeed() {
+        for (int value : need) {
+            if (value > 0) return true;
+        }
+        return false;
+    }
+
+    private boolean hasReceivableNeed() {
+        if (!hasAnyNeed()) return false;
+        if (countEmptyInventorySlots() > 0) return true;
+
+        return (need[0] > 0 && hasStackSpace(Items.END_CRYSTAL))
+            || (need[1] > 0 && hasStackSpace(Items.EXPERIENCE_BOTTLE))
+            || (need[3] > 0 && (hasStackSpace(Items.GOLDEN_APPLE) || hasStackSpace(Items.ENCHANTED_GOLDEN_APPLE)))
+            || (need[4] > 0 && hasStackSpace(Blocks.OBSIDIAN.asItem()))
+            || (need[5] > 0 && hasStackSpace(Blocks.COBWEB.asItem()))
+            || (need[6] > 0 && hasStackSpace(Blocks.GLOWSTONE.asItem()))
+            || (need[7] > 0 && hasStackSpace(Blocks.RESPAWN_ANCHOR.asItem()))
+            || (need[8] > 0 && hasStackSpace(Items.ENDER_PEARL))
+            || (need[9] > 0 && (hasStackSpace(Blocks.PISTON.asItem()) || hasStackSpace(Blocks.STICKY_PISTON.asItem())))
+            || (need[10] > 0 && hasStackSpace(Blocks.REDSTONE_BLOCK.asItem()));
+    }
+
+    private int countEmptyInventorySlots() {
+        int empty = 0;
+        for (int i = 0; i < 36; i++) {
+            if (mc.player.getInventory().getStack(i).isEmpty()) empty++;
+        }
+        return empty;
+    }
+
+    private boolean canReceiveStack(ItemStack stack) {
+        if (countEmptyInventorySlots() > 0) return true;
+
+        Item item = stack.getItem();
+        for (int i = 0; i < 36; i++) {
+            ItemStack inventoryStack = mc.player.getInventory().getStack(i);
+            if (inventoryStack.isEmpty()) continue;
+            if (inventoryStack.getItem() != item) continue;
+            if (inventoryStack.getCount() < inventoryStack.getMaxCount()) return true;
+        }
+
+        return false;
+    }
+
+    private boolean hasStackSpace(Item item) {
+        for (int i = 0; i < 36; i++) {
+            ItemStack inventoryStack = mc.player.getInventory().getStack(i);
+            if (inventoryStack.isEmpty()) continue;
+            if (inventoryStack.getItem() != item) continue;
+            if (inventoryStack.getCount() < inventoryStack.getMaxCount()) return true;
+        }
         return false;
     }
 

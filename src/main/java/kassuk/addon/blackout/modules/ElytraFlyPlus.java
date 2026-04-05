@@ -933,8 +933,11 @@ public class ElytraFlyPlus extends BlackOutModule {
     }
 
     private void applySimpleControl(PlayerMoveEvent event) {
+        Double guidedY = directionVertical(speed.get());
         double yMotion;
-        if (mc.options.sneakKey.isPressed() && mc.options.jumpKey.isPressed()) {
+        if (guidedY != null) {
+            yMotion = guidedY;
+        } else if (mc.options.sneakKey.isPressed() && mc.options.jumpKey.isPressed()) {
             yMotion = 0;
         } else if (mc.options.sneakKey.isPressed()) {
             yMotion = -sneakDownSpeed.get();
@@ -951,6 +954,7 @@ public class ElytraFlyPlus extends BlackOutModule {
     private void applyAdvancedControl(PlayerMoveEvent event) {
         Vec3d lookVec = getRotationVector((float) -upPitch.get().doubleValue(), mc.player.getYaw());
         double lookDist = Math.sqrt(lookVec.x * lookVec.x + lookVec.z * lookVec.z);
+        Double guidedY = directionVertical(speed.get());
 
         double x = event.movement.x;
         double y = event.movement.y;
@@ -958,13 +962,15 @@ public class ElytraFlyPlus extends BlackOutModule {
 
         double motionDist = Math.sqrt(x * x + z * z);
 
-        if (mc.options.sneakKey.isPressed()) {
+        if (guidedY != null) {
+            y = guidedY;
+        } else if (mc.options.sneakKey.isPressed()) {
             y = -sneakDownSpeed.get();
         } else if (!mc.options.jumpKey.isPressed()) {
             y = -3.0E-11 * downFactor.get();
         }
 
-        if (mc.options.jumpKey.isPressed()) {
+        if (guidedY == null && mc.options.jumpKey.isPressed()) {
             if (motionDist > upFactor.get() / 10.0) {
                 double rawUpSpeed = motionDist * 0.01325;
                 y += rawUpSpeed * 3.2;
@@ -1020,6 +1026,18 @@ public class ElytraFlyPlus extends BlackOutModule {
 
         if (!yawData.moving) return Vec3d.ZERO;
         return MovementUtils.horizontalVelocity(dirScratch, moveSpeed, yawData.yaw);
+    }
+
+    private Double directionVertical(double moveSpeed) {
+        Follower follower = Modules.get().get(Follower.class);
+        if (follower == null || !follower.isGuiding()) return null;
+
+        // Mirror horizontal takeover: convert guide pitch directly into vertical speed.
+        double vertical = -Math.sin(Math.toRadians(follower.getGuidePitch())) * moveSpeed;
+        double deadZone = 0.015;
+        if (Math.abs(vertical) < deadZone) return 0.0;
+
+        return MathHelper.clamp(vertical, -sneakDownSpeed.get(), upFactor.get());
     }
 
     private Vec3d getRotationVector(float pitch, float yaw) {

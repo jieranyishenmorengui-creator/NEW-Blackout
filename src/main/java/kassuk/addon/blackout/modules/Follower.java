@@ -128,6 +128,7 @@ public class Follower extends BlackOutModule {
 
     private PlayerEntity target;
     private float guideYaw;
+    private float guidePitch;
     private long lastStep;
     private long lastReverse;
 
@@ -135,6 +136,7 @@ public class Follower extends BlackOutModule {
     public void onDeactivate() {
         target = null;
         guideYaw = 0;
+        guidePitch = 0;
         Managers.ROTATION.end(Objects.hash(name + "-follow"));
     }
 
@@ -150,6 +152,7 @@ public class Follower extends BlackOutModule {
 
         if (target != null) {
             guideYaw = (float) RotationUtils.getYaw(mc.player.getPos(), target.getPos());
+            guidePitch = (float) RotationUtils.getPitch(mc.player.getEyePos(), getFollowAimPos(target));
         }
     }
 
@@ -163,6 +166,7 @@ public class Follower extends BlackOutModule {
 
         Vec3d followPos = target.getPos();
         guideYaw = (float) RotationUtils.getYaw(mc.player.getPos(), followPos);
+        guidePitch = (float) RotationUtils.getPitch(mc.player.getEyePos(), getFollowAimPos(target));
         if (mc.player.getPos().distanceTo(followPos) <= keepDistance.get()) return;
 
         MovementUtils.moveTowards(
@@ -204,6 +208,10 @@ public class Follower extends BlackOutModule {
 
     public float getGuideYaw() {
         return isGuiding() ? guideYaw : (mc.player != null ? mc.player.getYaw() : 0);
+    }
+
+    public float getGuidePitch() {
+        return isGuiding() ? guidePitch : 0;
     }
 
     private PlayerEntity findTarget() {
@@ -253,6 +261,10 @@ public class Follower extends BlackOutModule {
         double closestZ = MathHelper.clamp(eyePos.z, box.minZ, box.maxZ);
 
         return new Vec3d(closestX, targetY, closestZ);
+    }
+
+    private Vec3d getFollowAimPos(PlayerEntity player) {
+        return player.getPos().add(0, player.getHeight() * 0.5, 0);
     }
 
     public enum Mode {

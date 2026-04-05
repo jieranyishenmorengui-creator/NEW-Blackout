@@ -30,6 +30,9 @@ public class BOInvUtils {
     private static long txnStartTime = 0L;
     private static long nextActionTime = 0L;
     private static long actionGapMs = 35L;
+    private static String owner = "";
+    private static long ownerLeaseUntilMs = 0L;
+    private static long ownerLeaseMs = 750L;
 
     public static boolean isBusy() {
         return txnType != TxnType.NONE;
@@ -60,6 +63,85 @@ public class BOInvUtils {
         txnType = TxnType.NONE;
         txnStartTime = 0L;
         nextActionTime = 0L;
+        owner = "";
+        ownerLeaseUntilMs = 0L;
+    }
+
+    public static void setOwnerLeaseMs(long leaseMs) {
+        ownerLeaseMs = Math.max(100L, leaseMs);
+    }
+
+    public static boolean claimOwner(String requestedOwner) {
+        if (requestedOwner == null || requestedOwner.isEmpty()) return false;
+        clearExpiredOwner();
+
+        if (owner.isEmpty() || owner.equals(requestedOwner)) {
+            owner = requestedOwner;
+            ownerLeaseUntilMs = System.currentTimeMillis() + ownerLeaseMs;
+            return true;
+        }
+
+        return false;
+    }
+
+    public static void releaseOwner(String requestedOwner) {
+        if (requestedOwner == null || requestedOwner.isEmpty()) return;
+        clearExpiredOwner();
+        if (!owner.equals(requestedOwner)) return;
+        if (txnType != TxnType.NONE) return;
+
+        owner = "";
+        ownerLeaseUntilMs = 0L;
+    }
+
+    public static void clearOwnedState(String requestedOwner) {
+        if (requestedOwner == null || requestedOwner.isEmpty()) return;
+        clearExpiredOwner();
+        if (!owner.equals(requestedOwner)) return;
+
+        switchedInvSlot = -1;
+        switchedHotbar = -1;
+        pickSlot = -1;
+        equipInvSlot = -1;
+        equipSlotId = -1;
+        txnType = TxnType.NONE;
+        txnStartTime = 0L;
+    }
+
+    public static void pushCooldown(long cooldownMs) {
+        long now = System.currentTimeMillis();
+        nextActionTime = Math.max(nextActionTime, now + Math.max(0L, cooldownMs));
+    }
+
+    public static boolean isOwnedByOther(String requestedOwner) {
+        clearExpiredOwner();
+        return !owner.isEmpty() && !owner.equals(requestedOwner);
+    }
+
+    public static String getDebugState() {
+        clearExpiredOwner();
+
+        long now = System.currentTimeMillis();
+        long leaseLeft = ownerLeaseUntilMs > now ? ownerLeaseUntilMs - now : 0L;
+        long nextWait = nextActionTime > now ? nextActionTime - now : 0L;
+
+        return "owner=" + (owner.isEmpty() ? "none" : owner)
+            + ", leaseMs=" + leaseLeft
+            + ", txn=" + txnType
+            + ", txnAgeMs=" + getTxnAgeMs()
+            + ", nextActionMs=" + nextWait;
+    }
+
+    public static String explainOwnerBlock(String requestedOwner) {
+        clearExpiredOwner();
+        if (requestedOwner == null || requestedOwner.isEmpty()) {
+            return owner.isEmpty() ? "no owner" : "owned by " + owner;
+        }
+        if (owner.isEmpty() || owner.equals(requestedOwner)) return "owner available";
+
+        long now = System.currentTimeMillis();
+        long leaseLeft = ownerLeaseUntilMs > now ? ownerLeaseUntilMs - now : 0L;
+        return "owned by " + owner + " (lease " + leaseLeft + "ms)";
     }
 
     public static void setActionGapMs(long gapMs) {
@@ -76,13 +158,35 @@ public class BOInvUtils {
         return System.currentTimeMillis() >= nextActionTime;
     }
 
+    private static void clearExpiredOwner() {
+        if (owner.isEmpty()) return;
+        if (txnType != TxnType.NONE) return;
+        if (System.currentTimeMillis() <= ownerLeaseUntilMs) return;
+
+        owner = "";
+        ownerLeaseUntilMs = 0L;
+    }
+
+    private static boolean ownerAllows(String requestedOwner) {
+        clearExpiredOwner();
+
+        if (requestedOwner == null || requestedOwner.isEmpty()) {
+            return owner.isEmpty();
+        }
+
+        if (!claimOwner(requestedOwner)) return false;
+        ownerLeaseUntilMs = System.currentTimeMillis() + ownerLeaseMs;
+        return true;
+    }
+
     private static void markAction() {
         long now = System.currentTimeMillis();
         nextActionTime = now + actionGapMs;
         Managers.HOLDING.modifyStartTime = now;
     }
 
-    public static boolean pickSwitch(int slot) {
+    public static boolean pickSwitch(String owner, int slot) {
+        if (!ownerAllows(owner)) return false;
         if (slot < 0 || mc.player == null || mc.getNetworkHandler() == null) return false;
         if (txnType != TxnType.NONE) return txnType == TxnType.PICK && pickSlot == slot;
         if (!canStart()) return false;
@@ -96,7 +200,12 @@ public class BOInvUtils {
         return true;
     }
 
-    public static void pickSwapBack() {
+    public static boolean pickSwitch(int slot) {
+        return pickSwitch(null, slot);
+    }
+
+    public static void pickSwapBack(String owner) {
+        if (!ownerAllows(owner)) return;
         if (txnType != TxnType.PICK || pickSlot < 0 || mc.getNetworkHandler() == null) return;
         mc.getNetworkHandler().sendPacket(new PickFromInventoryC2SPacket(pickSlot));
         ((IClientPlayerInteractionManager) mc.interactionManager).meteor$syncSelected();
@@ -106,8 +215,13 @@ public class BOInvUtils {
         markAction();
     }
 
+    public static void pickSwapBack() {
+        pickSwapBack(null);
+    }
+
     // Credits to rickyracuun
-    public static boolean invSwitch(int slot) {
+    public static boolean invSwitch(String owner, int slot) {
+        if (!ownerAllows(owner)) return false;
         if (slot < 0 || mc.player == null || mc.interactionManager == null) return false;
         if (txnType != TxnType.NONE) return txnType == TxnType.INV && switchedInvSlot == slot;
         if (!canStart()) return false;
@@ -127,7 +241,12 @@ public class BOInvUtils {
         return true;
     }
 
-    public static void swapBack() {
+    public static boolean invSwitch(int slot) {
+        return invSwitch(null, slot);
+    }
+
+    public static void swapBack(String owner) {
+        if (!ownerAllows(owner)) return;
         if (txnType != TxnType.INV || switchedInvSlot < 0 || switchedHotbar < 0 || mc.player == null || mc.interactionManager == null) return;
         ScreenHandler handler = mc.player.currentScreenHandler;
         int handlerSlot = toHandlerSlot(switchedInvSlot, handler);
@@ -146,6 +265,10 @@ public class BOInvUtils {
         txnType = TxnType.NONE;
         txnStartTime = 0L;
         markAction();
+    }
+
+    public static void swapBack() {
+        swapBack(null);
     }
 
     public static boolean equipSwitch(int inventorySlot, int equipSlotId) {
