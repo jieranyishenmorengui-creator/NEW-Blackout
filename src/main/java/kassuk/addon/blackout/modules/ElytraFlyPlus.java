@@ -63,7 +63,7 @@ public class ElytraFlyPlus extends BlackOutModule {
     );
     private final Setting<Boolean> packet = sgGeneral.add(new BoolSetting.Builder()
         .name("Packet")
-        .description("Uses packet chest-slot recast path.")
+        .description("Uses packet chest-slot recast path. Disables Auto Armor Swap logic while enabled.")
         .defaultValue(false)
         .build()
     );
@@ -73,6 +73,13 @@ public class ElytraFlyPlus extends BlackOutModule {
         .defaultValue(0)
         .min(0)
         .sliderRange(0, 20)
+        .visible(packet::get)
+        .build()
+    );
+    private final Setting<Boolean> packetFastRecover = sgGeneral.add(new BoolSetting.Builder()
+        .name("Packet Fast Recover")
+        .description("Immediately retries START_FALL_FLYING when glide drops mid-air.")
+        .defaultValue(true)
         .visible(packet::get)
         .build()
     );
@@ -325,13 +332,13 @@ public class ElytraFlyPlus extends BlackOutModule {
     // Kept as optional extension for your earlier request; defaults off to avoid changing Alien defaults.
     private final Setting<Boolean> autoArmorSwap = sgArmor.add(new BoolSetting.Builder()
         .name("Auto Armor Swap")
-        .description("Swaps between chestplate and elytra automatically.")
+        .description("Swaps between chestplate and elytra automatically (requires Packet off).")
         .defaultValue(false)
         .build()
     );
     private final Setting<Boolean> swapBackGroundOnly = sgArmor.add(new BoolSetting.Builder()
         .name("Swap Back On Ground")
-        .description("Only swaps back to chestplate while grounded.")
+        .description("Only swaps back to chestplate while grounded. Disable this for airborne loop mode.")
         .defaultValue(true)
         .visible(autoArmorSwap::get)
         .build()
@@ -340,6 +347,33 @@ public class ElytraFlyPlus extends BlackOutModule {
         .name("Swap Back On Disable")
         .description("Swaps back to chestplate when disabling module.")
         .defaultValue(true)
+        .visible(autoArmorSwap::get)
+        .build()
+    );
+    private final Setting<Integer> swapCooldownTicks = sgArmor.add(new IntSetting.Builder()
+        .name("Swap Cooldown")
+        .description("Minimum ticks between chest slot swaps.")
+        .defaultValue(1)
+        .min(0)
+        .sliderRange(0, 10)
+        .visible(autoArmorSwap::get)
+        .build()
+    );
+    private final Setting<Integer> airSwapDelayTicks = sgArmor.add(new IntSetting.Builder()
+        .name("Air Swap Delay")
+        .description("Ticks to keep elytra equipped before swapping back while airborne (used when Swap Back On Ground is off).")
+        .defaultValue(2)
+        .min(0)
+        .sliderRange(0, 20)
+        .visible(autoArmorSwap::get)
+        .build()
+    );
+    private final Setting<Integer> correctionBackoffTicks = sgArmor.add(new IntSetting.Builder()
+        .name("Correction Backoff")
+        .description("Pause armor loop for this many ticks after a server position correction.")
+        .defaultValue(6)
+        .min(0)
+        .sliderRange(0, 40)
         .visible(autoArmorSwap::get)
         .build()
     );
@@ -414,6 +448,10 @@ public class ElytraFlyPlus extends BlackOutModule {
     private final Vec3d dirScratch = new Vec3d(0, 0, 0);
     private final Vec3d rotScratch = new Vec3d(0, 0, 0);
 
+    private int lastArmorSwapTick;
+    private int lastElytraEquipTick;
+    private int suppressArmorLoopUntilTick;
+
     @Override
     public void onActivate() {
         lastAutoStartMs = 0L;
@@ -426,6 +464,9 @@ public class ElytraFlyPlus extends BlackOutModule {
         infinitePitch = 0;
         prevPitchApplied = false;
         fireworkBindPressed = false;
+        lastArmorSwapTick = Integer.MIN_VALUE / 2;
+        lastElytraEquipTick = Integer.MIN_VALUE / 2;
+        suppressArmorLoopUntilTick = 0;
 
         if (mc.player != null) {
             yaw = mc.player.getYaw();
@@ -486,19 +527,23 @@ public class ElytraFlyPlus extends BlackOutModule {
 
         hasElytra = packet.get()
             ? InvUtils.find(Items.ELYTRA).found()
-            : mc.player.getEquippedStack(EquipmentSlot.CHEST).getItem() instanceof ElytraItem;
+            : isElytraEquipped();
 
         if (autoArmorSwap.get() && !packet.get()) {
             handleArmorSwap();
+            hasElytra = isElytraEquipped();
         }
 
-        if (infiniteDura.get() && !packet.get() && !mc.player.isOnGround() && hasElytra) {
+        // Keep one owner for chest-slot actions to avoid cursor/slot contention.
+        boolean chestSlotOwnedByArmorSwap = autoArmorSwap.get() && !packet.get();
+        if (infiniteDura.get() && !chestSlotOwnedByArmorSwap && !packet.get() && !mc.player.isOnGround() && hasElytra) {
             flying = true;
             if (mc.interactionManager != null) {
                 ScreenHandler handler = mc.player.currentScreenHandler;
                 mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, 0, SlotActionType.PICKUP, mc.player);
                 mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, 0, SlotActionType.PICKUP, mc.player);
                 startElytra(true);
+                hasElytra = isElytraEquipped();
             }
         }
 
@@ -573,6 +618,10 @@ public class ElytraFlyPlus extends BlackOutModule {
         if (mode.get() == FlyMode.Bounce && hasElytra && event.packet instanceof PlayerPositionLookS2CPacket) {
             mc.player.stopFallFlying();
         }
+
+        if (autoArmorSwap.get() && !packet.get() && event.packet instanceof PlayerPositionLookS2CPacket) {
+            suppressArmorLoopUntilTick = mc.player.age + correctionBackoffTicks.get();
+        }
     }
 
     @EventHandler
@@ -629,21 +678,30 @@ public class ElytraFlyPlus extends BlackOutModule {
             return;
         }
 
+        boolean fastRecover = packetFastRecover.get() && !mc.player.isFallFlying() && mc.player.getVelocity().y < 0;
+        if (fastRecover) {
+            startElytra(true);
+        }
+
         packetDelayInt++;
-        if (packetDelayInt <= packetDelay.get()) return;
+        if (!fastRecover && packetDelayInt <= packetDelay.get()) return;
+
+        if (mc.interactionManager == null) {
+            packetDelayInt = 0;
+            return;
+        }
 
         ScreenHandler handler = mc.player.currentScreenHandler;
+        boolean autoFireworkNow = shouldUseAutoFirework(alienSpeed);
 
         FindItemResult hotbarElytra = InvUtils.findInHotbar(Items.ELYTRA);
         if (hotbarElytra.found()) {
-            if (mc.interactionManager != null) {
-                mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, hotbarElytra.slot(), SlotActionType.SWAP, mc.player);
-                startElytra(true);
-                if (shouldUseAutoFirework(alienSpeed)) {
-                    if (useFirework()) lastFireworkMs = System.currentTimeMillis();
-                }
-                mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, hotbarElytra.slot(), SlotActionType.SWAP, mc.player);
+            mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, hotbarElytra.slot(), SlotActionType.SWAP, mc.player);
+            startElytra(true);
+            if (autoFireworkNow && useFirework()) {
+                lastFireworkMs = System.currentTimeMillis();
             }
+            mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, hotbarElytra.slot(), SlotActionType.SWAP, mc.player);
             packetDelayInt = 0;
             return;
         }
@@ -655,7 +713,7 @@ public class ElytraFlyPlus extends BlackOutModule {
         }
 
         int handlerSlot = toHandlerSlot(invElytra.slot(), handler);
-        if (handlerSlot == -1 || mc.interactionManager == null) {
+        if (handlerSlot == -1) {
             packetDelayInt = 0;
             return;
         }
@@ -664,8 +722,8 @@ public class ElytraFlyPlus extends BlackOutModule {
         mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, 0, SlotActionType.PICKUP, mc.player);
         startElytra(true);
 
-        if (shouldUseAutoFirework(alienSpeed)) {
-            if (useFirework()) lastFireworkMs = System.currentTimeMillis();
+        if (autoFireworkNow && useFirework()) {
+            lastFireworkMs = System.currentTimeMillis();
         }
 
         mc.interactionManager.clickSlot(handler.syncId, CHEST_SLOT_ID, 0, SlotActionType.PICKUP, mc.player);
@@ -1011,17 +1069,34 @@ public class ElytraFlyPlus extends BlackOutModule {
         return mc.player != null && (mc.player.isFallFlying() || (packet.get() && hasElytra && !mc.player.isOnGround()) || flying);
     }
 
+    private boolean isElytraEquipped() {
+        if (mc.player == null) return false;
+        ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+        return chest.isOf(Items.ELYTRA) && ElytraItem.isUsable(chest);
+    }
+
     private void handleArmorSwap() {
         BOInvUtils.resetIfStale(800);
+        if (mc.player == null || mc.world == null) return;
+
+        int now = mc.player.age;
+        if (now < suppressArmorLoopUntilTick) return;
+        if (BOInvUtils.isBusy()) return;
+        if (now - lastArmorSwapTick < swapCooldownTicks.get()) return;
 
         ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
-        boolean wearingElytra = chest.isOf(Items.ELYTRA);
-        boolean shouldEquipElytra = isFallFlying() || (!mc.player.isOnGround() && mc.player.getVelocity().y < 0);
+        boolean wearingElytra = chest.isOf(Items.ELYTRA) && ElytraItem.isUsable(chest);
+        boolean airLoopMode = !swapBackGroundOnly.get();
+        boolean shouldEquipElytra = isFallFlying() || (!mc.player.isOnGround() && (mc.player.getVelocity().y < 0 || airLoopMode));
 
         if (shouldEquipElytra && !wearingElytra) {
             FindItemResult elytra = InvUtils.find(stack -> stack.isOf(Items.ELYTRA) && ElytraItem.isUsable(stack));
             if (elytra.found()) {
-                BOInvUtils.equipNow(elytra.slot(), CHEST_SLOT_ID);
+                if (BOInvUtils.equipNow(elytra.slot(), CHEST_SLOT_ID)) {
+                    lastArmorSwapTick = now;
+                    lastElytraEquipTick = now;
+                    hasElytra = true;
+                }
             }
             return;
         }
@@ -1030,25 +1105,28 @@ public class ElytraFlyPlus extends BlackOutModule {
 
         if (swapBackGroundOnly.get()) {
             if (!mc.player.isOnGround() || isFallFlying()) return;
-        } else if (isFallFlying()) {
-            return;
+        } else {
+            if (!mc.player.isOnGround() && now - lastElytraEquipTick < airSwapDelayTicks.get()) return;
         }
 
-        trySwapToChestplate(false);
+        if (trySwapToChestplate(false)) {
+            lastArmorSwapTick = now;
+            hasElytra = isElytraEquipped();
+        }
     }
 
-    private void trySwapToChestplate(boolean force) {
-        if (mc.player == null || mc.world == null) return;
-        if (!force && BOInvUtils.isBusy()) return;
+    private boolean trySwapToChestplate(boolean force) {
+        if (mc.player == null || mc.world == null) return false;
+        if (!force && BOInvUtils.isBusy()) return false;
 
         ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
-        if (!chest.isOf(Items.ELYTRA)) return;
+        if (!chest.isOf(Items.ELYTRA)) return false;
 
         FindItemResult chestplate = InvUtils.find(this::isChestplate);
-        if (!chestplate.found()) return;
+        if (!chestplate.found()) return false;
 
         if (force) BOInvUtils.reset();
-        BOInvUtils.equipNow(chestplate.slot(), CHEST_SLOT_ID);
+        return BOInvUtils.equipNow(chestplate.slot(), CHEST_SLOT_ID);
     }
 
     private boolean isChestplate(ItemStack stack) {
