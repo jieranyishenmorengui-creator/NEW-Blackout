@@ -2,1226 +2,911 @@ package kassuk.addon.blackout.modules;
 
 import kassuk.addon.blackout.BlackOut;
 import kassuk.addon.blackout.BlackOutModule;
-import kassuk.addon.blackout.enums.RotationType;
-import kassuk.addon.blackout.enums.SwingHand;
-import kassuk.addon.blackout.enums.SwingState;
-import kassuk.addon.blackout.enums.SwingType;
-import kassuk.addon.blackout.globalsettings.SwingSettings;
-import kassuk.addon.blackout.managers.Managers;
 import kassuk.addon.blackout.utils.BOInvUtils;
-import kassuk.addon.blackout.utils.OLEPOSSUtils;
+import kassuk.addon.blackout.utils.EnchantmentUtils;
 import kassuk.addon.blackout.utils.SettingUtils;
+import meteordevelopment.meteorclient.events.entity.player.StartBreakingBlockEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
-import meteordevelopment.meteorclient.renderer.Renderer3D;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
-import meteordevelopment.meteorclient.settings.*;
-import meteordevelopment.meteorclient.systems.friends.Friends;
-import meteordevelopment.meteorclient.utils.entity.EntityUtils;
+import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.ColorSetting;
+import meteordevelopment.meteorclient.settings.DoubleSetting;
+import meteordevelopment.meteorclient.settings.EnumSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.Setting;
+import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
+import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
-import meteordevelopment.orbit.EventPriority;
-import net.minecraft.block.AirBlock;
-import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
-import net.minecraft.block.Blocks;
-import net.minecraft.client.network.AbstractClientPlayerEntity;
-import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.enchantment.Enchantments;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.decoration.EndCrystalEntity;
-import net.minecraft.entity.effect.StatusEffectUtil;
+import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
-import net.minecraft.item.SwordItem;
+import net.minecraft.item.PickaxeItem;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
-import net.minecraft.network.packet.c2s.play.PlayerInteractEntityC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.util.Hand;
-import net.minecraft.util.math.*;
-
-import java.util.*;
-
-/**
- * @author OLEPOSSU
- */
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.MathHelper;
 
 public class AutoMine extends BlackOutModule {
+    private static final String INV_OWNER = "AutoMine";
+
     public AutoMine() {
-        super(BlackOut.BLACKOUT, "Auto Mine", "Automatically mines blocks to destroy your enemies.");
+        super(BlackOut.BLACKOUT, "Auto Mine", "Packet mine tuned for strict servers.");
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
-    private final SettingGroup sgSpeed = settings.createGroup("Speed");
-    private final SettingGroup sgExplode = settings.createGroup("Explode");
-
-    private final SettingGroup sgCev = settings.createGroup("Cev");
-    private final SettingGroup sgAntiSurround = settings.createGroup("Anti Surround");
-    private final SettingGroup sgAntiBurrow = settings.createGroup("Anti Burrow");
-
     private final SettingGroup sgRender = settings.createGroup("Render");
 
-    //--------------------General--------------------//
-    private final Setting<Boolean> pauseEat = addPauseEat(sgGeneral);
-    private final Setting<Boolean> pauseSword = sgGeneral.add(new BoolSetting.Builder()
-        .name("Pause Sword")
-        .description("Doesn't mine while holding sword.")
-        .defaultValue(false)
-        .build()
-    );
-    private final Setting<SwitchMode> pickAxeSwitchMode = sgGeneral.add(new EnumSetting.Builder<SwitchMode>()
-        .name("Pickaxe Switch Mode")
-        .description("Method of switching. InvSwitch is used in most clients.")
-        .defaultValue(SwitchMode.Silent)
-        .build()
-    );
-    private final Setting<SwitchMode> crystalSwitchMode = sgGeneral.add(new EnumSetting.Builder<SwitchMode>()
-        .name("Crystal Switch Mode")
-        .description("Method of switching. InvSwitch is used in most clients.")
-        .defaultValue(SwitchMode.Silent)
-        .build()
-    );
-    private final Setting<Boolean> autoMine = sgGeneral.add(new BoolSetting.Builder()
-        .name("Auto Mine")
-        .description("Sets target block to the block you clicked.")
+    private final Setting<Boolean> usingPause = sgGeneral.add(new BoolSetting.Builder()
+        .name("Using Pause")
+        .description("Pauses stop packet while using an item.")
         .defaultValue(true)
         .build()
     );
-    private final Setting<Boolean> manualMine = sgGeneral.add(new BoolSetting.Builder()
-        .name("Manual Mine")
-        .description("Sets target block to the block you clicked.")
-        .defaultValue(true)
-        .build()
-    );
-    private final Setting<Boolean> manualInsta = sgGeneral.add(new BoolSetting.Builder()
-        .name("Manual Instant")
-        .description("Uses civ mine when mining manually.")
-        .defaultValue(false)
-        .build()
-    );
-    private final Setting<Boolean> manualRemine = sgGeneral.add(new BoolSetting.Builder()
-        .name("Manual Remine")
-        .description("Mines the manually mined block again.")
-        .defaultValue(false)
-        .build()
-    );
-    private final Setting<Boolean> fastRemine = sgGeneral.add(new BoolSetting.Builder()
-        .name("Fast Remine")
-        .description("Calculates mining progress from last block broken.")
-        .defaultValue(false)
-        .build()
-    );
-    private final Setting<Boolean> manualRangeReset = sgGeneral.add(new BoolSetting.Builder()
-        .name("Manual Range Reset")
-        .description("Resets manual mining if out of range.")
-        .defaultValue(true)
-        .build()
-    );
-    private final Setting<Boolean> resetOnSwitch = sgGeneral.add(new BoolSetting.Builder()
-        .name("Reset On Switch")
-        .description("Resets mining when switched held item.")
-        .defaultValue(false)
-        .build()
-    );
-    /*
-    private final Setting<Boolean> mineBeds = sgGeneral.add(new BoolSetting.Builder()
-        .name("Mine Beds")
-        .description("Allows the automine to mine beds.")
-        .defaultValue(false)
-        .build()
-    );
-    private final Setting<Boolean> mineAnchors = sgGeneral.add(new BoolSetting.Builder()
-        .name("Mine Anchors")
-        .description("Allows the automine to mine respawn anchors.")
-        .defaultValue(false)
-        .build()
-    );*/
 
-    //--------------------Speed--------------------//
-    private final Setting<Double> speed = sgSpeed.add(new DoubleSetting.Builder()
-        .name("Speed")
-        .description("Vanilla speed multiplier.")
-        .defaultValue(1)
-        .min(0)
-        .sliderRange(0, 2)
+    private final Setting<Boolean> onlyMain = sgGeneral.add(new BoolSetting.Builder()
+        .name("Only Main")
+        .description("Only pauses when the active hand is main hand.")
+        .defaultValue(true)
+        .visible(usingPause::get)
         .build()
     );
-    private final Setting<Double> instaDelay = sgSpeed.add(new DoubleSetting.Builder()
+
+    private final Setting<AutoSwitchMode> autoSwitch = sgGeneral.add(new EnumSetting.Builder<AutoSwitchMode>()
+        .name("Auto Switch")
+        .description("Switch-back mode after automatic tool switching.")
+        .defaultValue(AutoSwitchMode.Silent)
+        .build()
+    );
+
+    private final Setting<Boolean> startSwitch = sgGeneral.add(new BoolSetting.Builder()
+        .name("Start Switch")
+        .description("Switches to best pickaxe before START_DESTROY_BLOCK.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> endSwitch = sgGeneral.add(new BoolSetting.Builder()
+        .name("End Switch")
+        .description("Switches to best pickaxe before near-break and stop packets.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> inventoryPickaxe = sgGeneral.add(new BoolSetting.Builder()
+        .name("Inventory Pickaxe")
+        .description("Uses pick-switch from inventory slots (not hotbar slot switching).")
+        .defaultValue(false)
+        .visible(() -> startSwitch.get() || endSwitch.get())
+        .build()
+    );
+
+    private final Setting<Boolean> debugLogs = sgGeneral.add(new BoolSetting.Builder()
+        .name("Debug Logs")
+        .description("Prints AutoMine switch/mine decision logs to chat.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Boolean> strictSide = sgGeneral.add(new BoolSetting.Builder()
+        .name("Strict Side")
+        .description("Uses a stricter clickable side for START/STOP packets.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> packetSync = sgGeneral.add(new BoolSetting.Builder()
+        .name("Packet Sync")
+        .description("Tracks real START/STOP packets to keep mining state in sync.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> endSwitchProgress = sgGeneral.add(new DoubleSetting.Builder()
+        .name("End Switch Progress")
+        .description("Progress ratio to pre-switch before the block is about to break.")
+        .defaultValue(0.9)
+        .range(0.1, 1.0)
+        .sliderRange(0.1, 1.0)
+        .visible(endSwitch::get)
+        .build()
+    );
+
+    private final Setting<Integer> range = sgGeneral.add(new IntSetting.Builder()
+        .name("Range")
+        .defaultValue(6)
+        .min(0)
+        .sliderMax(12)
+        .build()
+    );
+
+    private final Setting<Integer> maxBreaks = sgGeneral.add(new IntSetting.Builder()
+        .name("Try Break Time")
+        .defaultValue(3)
+        .min(0)
+        .sliderMax(10)
+        .build()
+    );
+
+    private final Setting<Boolean> farCancel = sgGeneral.add(new BoolSetting.Builder()
+        .name("Far Cancel")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> instantMine = sgGeneral.add(new BoolSetting.Builder()
+        .name("Instant Mine")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> instantPacketsPerSecond = sgGeneral.add(new IntSetting.Builder()
+        .name("Instant PPS")
+        .description("How many STOP_DESTROY_BLOCK packets are sent per second while instant mining.")
+        .defaultValue(20)
+        .min(0)
+        .sliderMax(40)
+        .visible(instantMine::get)
+        .build()
+    );
+
+    private final Setting<Integer> instantDelay = sgGeneral.add(new IntSetting.Builder()
         .name("Instant Delay")
-        .description("Delay between civ mines.")
-        .defaultValue(0.5)
+        .defaultValue(50)
         .min(0)
-        .sliderRange(0, 1)
+        .sliderMax(1000)
+        .visible(() -> instantMine.get() && instantPacketsPerSecond.get() <= 0)
         .build()
     );
-    private final Setting<Boolean> onGroundCheck = sgSpeed.add(new BoolSetting.Builder()
-        .name("On Ground Check")
-        .description("Mines 5x slower when not on ground.")
-        .defaultValue(true)
-        .build()
-    );
-    private final Setting<Boolean> effectCheck = sgSpeed.add(new BoolSetting.Builder()
-        .name("Effect Check")
-        .description("Modifies mining speed depending on haste and mining fatigue.")
-        .defaultValue(true)
-        .build()
-    );
-    private final Setting<Boolean> waterCheck = sgSpeed.add(new BoolSetting.Builder()
-        .name("Water Check")
-        .description("Mines 5x slower while submerged in water.")
+
+    private final Setting<Boolean> checkGround = sgGeneral.add(new BoolSetting.Builder()
+        .name("Check Ground")
         .defaultValue(true)
         .build()
     );
 
-    //--------------------Explode--------------------//
-    private final Setting<Double> explodeSpeed = sgExplode.add(new DoubleSetting.Builder()
-        .name("Explode Speed")
-        .description("How many times to attack a crystal every second.")
-        .defaultValue(2)
+    private final Setting<Boolean> bypassGround = sgGeneral.add(new BoolSetting.Builder()
+        .name("Bypass Ground")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> switchTime = sgGeneral.add(new IntSetting.Builder()
+        .name("Switch Time")
+        .defaultValue(100)
         .min(0)
-        .sliderRange(0, 2)
+        .sliderMax(1000)
+        .visible(() -> autoSwitch.get() == AutoSwitchMode.Delay)
         .build()
     );
-    private final Setting<Double> explodeTime = sgExplode.add(new DoubleSetting.Builder()
-        .name("Explode Time")
-        .description("Tries to attack a crystal for this many seconds.")
-        .defaultValue(2)
+
+    private final Setting<Integer> switchSettleMs = sgGeneral.add(new IntSetting.Builder()
+        .name("Switch Settle")
+        .description("Wait time after switching to pickaxe before sending START/STOP packets.")
+        .defaultValue(80)
         .min(0)
-        .sliderRange(0, 10)
+        .sliderMax(300)
+        .visible(() -> startSwitch.get() || endSwitch.get())
         .build()
     );
 
-    //--------------------Cev--------------------//
-    private final Setting<Priority> cevPriority = sgCev.add(new EnumSetting.Builder<Priority>()
-        .name("Cev Priority")
-        .description("Priority of cev.")
-        .defaultValue(Priority.Normal)
-        .build()
-    );
-    private final Setting<Boolean> instaCev = sgCev.add(new BoolSetting.Builder()
-        .name("Instant Cev")
-        .description("Only sends 1 mine start packet for each block.")
-        .defaultValue(false)
-        .build()
-    );
-    private final Setting<Priority> trapCevPriority = sgCev.add(new EnumSetting.Builder<Priority>()
-        .name("Trap Cev Priority")
-        .description("Priority of trap cev.")
-        .defaultValue(Priority.Normal)
-        .build()
-    );
-    private final Setting<Boolean> instaTrapCev = sgCev.add(new BoolSetting.Builder()
-        .name("Instant Trap Cev")
-        .description("Only sends 1 mine start packet for each block.")
-        .defaultValue(false)
-        .build()
-    );
-    private final Setting<Priority> surroundCevPriority = sgCev.add(new EnumSetting.Builder<Priority>()
-        .name("Surround Cev Priority")
-        .description("Priority of trap cev.")
-        .defaultValue(Priority.Normal)
-        .build()
-    );
-    private final Setting<Boolean> instaSurroundCev = sgCev.add(new BoolSetting.Builder()
-        .name("Instant Surround Cev")
-        .description("Only sends 1 mine start packet for each block.")
-        .defaultValue(false)
+    private final Setting<Integer> switchFailLimit = sgGeneral.add(new IntSetting.Builder()
+        .name("Switch Fail Limit")
+        .description("Max failed switch attempts per target before pausing auto-switch.")
+        .defaultValue(6)
+        .min(1)
+        .sliderMax(30)
+        .visible(() -> startSwitch.get() || endSwitch.get())
         .build()
     );
 
-    //--------------------Anti-Surround--------------------//
-    private final Setting<Priority> surroundMinerPriority = sgAntiSurround.add(new EnumSetting.Builder<Priority>()
-        .name("Surround Miner Priority")
-        .description("Priority of surround miner.")
-        .defaultValue(Priority.Normal)
-        .build()
-    );
-    private final Setting<Boolean> instaSurroundMiner = sgAntiSurround.add(new BoolSetting.Builder()
-        .name("Instant Surround Miner")
-        .description("Only sends 1 mine start packet for each block.")
-        .defaultValue(false)
-        .build()
-    );
-    private final Setting<Priority> autoCityPriority = sgAntiSurround.add(new EnumSetting.Builder<Priority>()
-        .name("Auto City Priority")
-        .description("Priority of anti surround. Places crystal next to enemy's surround block.")
-        .defaultValue(Priority.Normal)
-        .build()
-    );
-    private final Setting<Boolean> instaAutoCity = sgAntiSurround.add(new BoolSetting.Builder()
-        .name("Instant Auto City")
-        .description("Only sends 1 mine start packet for each block.")
-        .defaultValue(false)
-        .build()
-    );
-    private final Setting<Boolean> explodeCrystal = sgAntiSurround.add(new BoolSetting.Builder()
-        .name("Explode Crystal")
-        .description("Attacks the crystal we placed.")
-        .defaultValue(false)
+    private final Setting<Integer> switchRetryDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("Switch Retry Delay")
+        .description("Delay between failed switch retries (ms).")
+        .defaultValue(120)
+        .min(0)
+        .sliderMax(1000)
+        .visible(() -> startSwitch.get() || endSwitch.get())
         .build()
     );
 
-    //--------------------Anti-Burrow--------------------//
-    private final Setting<Priority> antiBurrowPriority = sgAntiBurrow.add(new EnumSetting.Builder<Priority>()
-        .name("Anti Burrow Priority")
-        .description("Priority of anti burrow.")
-        .defaultValue(Priority.Normal)
+    private final Setting<Integer> mineDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("Mine Delay")
+        .defaultValue(350)
+        .min(0)
+        .sliderMax(1000)
         .build()
     );
 
-    //--------------------Render--------------------//
-    private final Setting<Boolean> mineStartSwing = sgRender.add(new BoolSetting.Builder()
-        .name("Mine Start Swing")
-        .description("Renders swing animation when starting mining.")
-        .defaultValue(true)
+    private final Setting<Double> mineDamage = sgGeneral.add(new DoubleSetting.Builder()
+        .name("Damage")
+        .defaultValue(1.38)
+        .sliderMax(2.0)
         .build()
     );
-    private final Setting<Boolean> mineEndSwing = sgRender.add(new BoolSetting.Builder()
-        .name("Mine End Swing")
-        .description("Renders swing animation when ending mining.")
-        .defaultValue(true)
-        .build()
-    );
-    private final Setting<SwingHand> mineHand = sgRender.add(new EnumSetting.Builder<SwingHand>()
-        .name("Mine Hand")
-        .description("Which hand should be swung.")
-        .defaultValue(SwingHand.RealHand)
-        .visible(() -> mineStartSwing.get() || mineEndSwing.get())
-        .build()
-    );
-    private final Setting<Boolean> placeSwing = sgRender.add(new BoolSetting.Builder()
-        .name("Place Swing")
-        .description("Renders swing animation when placing a crystal.")
-        .defaultValue(true)
-        .build()
-    );
-    private final Setting<SwingHand> placeHand = sgRender.add(new EnumSetting.Builder<SwingHand>()
-        .name("Place Hand")
-        .description("Which hand should be swung.")
-        .defaultValue(SwingHand.RealHand)
-        .visible(placeSwing::get)
-        .build()
-    );
-    private final Setting<Boolean> attackSwing = sgRender.add(new BoolSetting.Builder()
-        .name("Attack Swing")
-        .description("Renders swing animation when attacking a crystal.")
-        .defaultValue(true)
-        .build()
-    );
-    private final Setting<SwingHand> attackHand = sgRender.add(new EnumSetting.Builder<SwingHand>()
-        .name("Attack Hand")
-        .description("Which hand should be swung.")
-        .defaultValue(SwingHand.RealHand)
-        .visible(attackSwing::get)
-        .build()
-    );
+
     private final Setting<Double> animationExp = sgRender.add(new DoubleSetting.Builder()
         .name("Animation Exponent")
-        .description("3 - 4 look cool.")
         .defaultValue(3)
         .range(0, 10)
         .sliderRange(0, 10)
         .build()
     );
+
     private final Setting<ShapeMode> shapeMode = sgRender.add(new EnumSetting.Builder<ShapeMode>()
         .name("Shape Mode")
-        .description("Which parts of render should be rendered.")
         .defaultValue(ShapeMode.Both)
         .build()
     );
+
+    private final Setting<SettingColor> sideStartColor = sgRender.add(new ColorSetting.Builder()
+        .name("Side Start")
+        .defaultValue(new SettingColor(255, 255, 255, 0))
+        .build()
+    );
+
+    private final Setting<SettingColor> sideEndColor = sgRender.add(new ColorSetting.Builder()
+        .name("Side End")
+        .defaultValue(new SettingColor(255, 255, 255, 50))
+        .build()
+    );
+
     private final Setting<SettingColor> lineStartColor = sgRender.add(new ColorSetting.Builder()
-        .name("Line Start Color")
-        .description(BlackOut.COLOR)
-        .defaultValue(new SettingColor(255, 0, 0, 0))
+        .name("Line Start")
+        .defaultValue(new SettingColor(255, 255, 255, 0))
         .build()
     );
+
     private final Setting<SettingColor> lineEndColor = sgRender.add(new ColorSetting.Builder()
-        .name("Line End Color")
-        .description(BlackOut.COLOR)
-        .defaultValue(new SettingColor(255, 0, 0, 255))
-        .build()
-    );
-    private final Setting<SettingColor> startColor = sgRender.add(new ColorSetting.Builder()
-        .name("Side Start Color")
-        .description(BlackOut.COLOR)
-        .defaultValue(new SettingColor(255, 0, 0, 0))
-        .build()
-    );
-    private final Setting<SettingColor> endColor = sgRender.add(new ColorSetting.Builder()
-        .name("Side End Color")
-        .description(BlackOut.COLOR)
-        .defaultValue(new SettingColor(255, 0, 0, 50))
+        .name("Line End")
+        .defaultValue(new SettingColor(255, 255, 255, 255))
         .build()
     );
 
-    private double minedFor = 0;
-    private Target target = null;
-    private boolean started = false;
-    private BlockPos civPos = null;
+    private BlockPos targetPos;
+    private int maxBreaksCount;
+    private int publicProgress;
+    private boolean completed;
+    private float progress;
+    private long lastTime;
+    private boolean started;
 
-    private List<AbstractClientPlayerEntity> enemies = new ArrayList<>();
-
-    private long lastTime = 0;
-    private long lastPlace = 0;
-    private long lastExplode = 0;
-    private long lastCiv = 0;
-
-    private double render = 1;
-
-    private double delta = 0;
-
-    private final Map<BlockPos, Long> explodeAt = new HashMap<>();
-
-    private boolean reset = false;
-    private boolean mined = false;
-
-    private BlockState lastState = null;
-    private BlockPos lastPos = null;
+    private long mineTimerMs;
+    private long instantTimerMs;
+    private long switchTimerMs;
+    private SwitchTxn switchTxn;
+    private int invStartSelectedSlot;
+    private int restoreSlot;
+    private boolean restorePending;
+    private boolean endSwitchPrepared;
+    private long lastDebugMs;
+    private String lastDebugKey;
+    private boolean startPacket;
+    private int switchFailCount;
+    private long nextSwitchAttemptMs;
+    private boolean switchSuppressed;
+    private long scheduledRollbackAtMs;
 
     @Override
     public void onActivate() {
-        target = null;
-        minedFor = 0;
+        maxBreaksCount = 0;
+        publicProgress = 0;
+        targetPos = null;
         started = false;
+        completed = false;
+        progress = 0;
         lastTime = System.currentTimeMillis();
-        civPos = null;
-        reset = false;
+        switchTxn = SwitchTxn.None;
+        invStartSelectedSlot = -1;
+        restoreSlot = -1;
+        restorePending = false;
+        endSwitchPrepared = false;
+        lastDebugMs = 0L;
+        lastDebugKey = "";
+        startPacket = false;
+        switchFailCount = 0;
+        nextSwitchAttemptMs = 0L;
+        switchSuppressed = false;
+        scheduledRollbackAtMs = 0L;
+        BOInvUtils.clearOwnedState(INV_OWNER);
+
+        long now = System.currentTimeMillis();
+        mineTimerMs = now - mineDelay.get();
+        instantTimerMs = now - instantDelay.get();
+        switchTimerMs = now - switchTime.get();
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    private void onSend(PacketEvent.Send event) {
-        if (event.packet instanceof UpdateSelectedSlotC2SPacket && resetOnSwitch.get()) {
-            reset = true;
-        }
+    @Override
+    public void onDeactivate() {
+        rollbackSwitch();
+        BOInvUtils.releaseOwner(INV_OWNER);
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
+    @EventHandler
+    private void onStartBreakingBlock(StartBreakingBlockEvent event) {
+        if (!BlockUtils.canBreak(event.blockPos)) return;
+
+        event.cancel();
+        onStart(event.blockPos);
+    }
+
+    @EventHandler
     private void onRender(Render3DEvent event) {
-        if (mc.player == null || mc.world == null) return;
+        if (mc.world == null || mc.player == null) return;
 
-        if (target != null) {
-            if (lastState != null && target.pos.equals(lastPos) && target.manual && manualRemine.get() && !fastRemine.get() && !lastState.isSolid() && OLEPOSSUtils.solid2(target.pos)) {
-                started = false;
-            }
-
-            lastPos = target.pos;
-            lastState = mc.world.getBlockState(target.pos);
-        } else {
-            lastPos = null;
-            lastState = null;
+        if (scheduledRollbackAtMs > 0L && System.currentTimeMillis() >= scheduledRollbackAtMs) {
+            rollbackSwitch();
+            scheduledRollbackAtMs = 0L;
         }
 
-        delta = (System.currentTimeMillis() - lastTime) / 1000d;
+        if (targetPos == null) {
+            publicProgress = 0;
+            return;
+        }
+
+        if (packetSync.get() && started && !completed && !startPacket) {
+            debugLog("packet-sync", "start packet missing, resend START");
+            sendStart();
+            return;
+        }
+
+        if (maxBreaksCount >= maxBreaks.get() * 10) {
+            clearTarget();
+            return;
+        }
+
+        if (farCancel.get() && Math.sqrt(mc.player.getEyePos().squaredDistanceTo(targetPos.toCenterPos())) > range.get()) {
+            clearTarget();
+            return;
+        }
+
+        double maxTicks = getMineTicks(getToolForSpeed(targetPos));
+        double requiredTicks = maxTicks * mineDamage.get();
+        publicProgress = (int) (MathHelper.clamp(progress / requiredTicks, 0, 1) * 100);
+
+        if (endSwitch.get() && !endSwitchPrepared && progress >= requiredTicks * endSwitchProgress.get()) {
+            trySwitchToBestTool();
+            endSwitchPrepared = true;
+        }
+
+        if (progress >= requiredTicks && completed) {
+            if (isAir(targetPos) || mc.world.getBlockState(targetPos).isReplaceable()) maxBreaksCount = 0;
+            if (!isAir(targetPos) && !mc.world.getBlockState(targetPos).isReplaceable() && !(usingPause.get() && checkPause(onlyMain.get()))) maxBreaksCount++;
+        }
+
+        if (instantMine.get() && completed) {
+            Color side = getColor(sideStartColor.get(), sideEndColor.get(), 1);
+            Color line = getColor(lineStartColor.get(), lineEndColor.get(), 1);
+            event.renderer.box(new Box(targetPos), side, line, shapeMode.get(), 0);
+
+            if (!mc.world.isAir(targetPos) && !mc.world.getBlockState(targetPos).isReplaceable() && passedMs(instantTimerMs, getInstantIntervalMs())) {
+                if (endSwitch.get()) trySwitchToBestTool();
+                sendStop();
+                instantTimerMs = System.currentTimeMillis();
+            }
+            return;
+        }
+
+        double delta = (System.currentTimeMillis() - lastTime) / 1000d;
         lastTime = System.currentTimeMillis();
-
-        update();
-        explodeUpdate();
-        render(event.renderer);
-    }
-
-
-    private void explodeUpdate() {
-        Entity targetCrystal = null;
-
-        List<BlockPos> toRemove = new ArrayList<>();
-
-        for (Map.Entry<BlockPos, Long> entry : explodeAt.entrySet()) {
-            if (System.currentTimeMillis() - entry.getValue() > explodeTime.get() * 1000) {
-                toRemove.add(entry.getKey());
-            }
-
-            EndCrystalEntity crystal = crystalAt(entry.getKey());
-
-            if (crystal != null) {
-                targetCrystal = crystal;
-                break;
-            }
-        }
-        toRemove.forEach(explodeAt::remove);
-
-        if (targetCrystal != null && !isPaused() && mined && System.currentTimeMillis() - lastExplode > (1000 / explodeSpeed.get())) {
-            if (!SettingUtils.shouldRotate(RotationType.Attacking) || Managers.ROTATION.start(targetCrystal.getBoundingBox(), priority, RotationType.Attacking, Objects.hash(name + "attacking"))) {
-
-                SettingUtils.swing(SwingState.Pre, SwingType.Attacking, Hand.MAIN_HAND);
-                sendPacket(PlayerInteractEntityC2SPacket.attack(targetCrystal, mc.player.isSneaking()));
-                SettingUtils.swing(SwingState.Post, SwingType.Attacking, Hand.MAIN_HAND);
-                if (attackSwing.get()) clientSwing(attackHand.get(), Hand.MAIN_HAND);
-
-                lastExplode = System.currentTimeMillis();
-
-                if (SettingUtils.shouldRotate(RotationType.Attacking))
-                    Managers.ROTATION.end(Objects.hash(name + "attacking"));
-            }
-        }
-    }
-
-    public double getMineProgress() {
-        if (target == null) return -1;
-        return minedFor / getMineTicks(fastestSlot(), true);
-    }
-
-    private void render(Renderer3D r) {
-        if (target == null) return;
-
-        int slot = fastestSlot();
-
-        render = MathHelper.clamp(getMineTicks(slot, true) == getMineTicks(slot, false) ? render + delta * 2 : render - delta * 2, -2, 2);
-
-        // Normal Speed
-        double p = 1 - MathHelper.clamp(minedFor / getMineTicks(slot, false), 0, 1);
-        p = Math.pow(p, animationExp.get());
-        p = 1 - p;
-
-        r.box(getRenderBox(p / 2), getColor(startColor.get(), endColor.get(), p, MathHelper.clamp(render, 0, 1)), getColor(lineStartColor.get(), lineEndColor.get(), p, MathHelper.clamp(render, 0, 1)), shapeMode.get(), 0);
-
-        // Modified Speed
-        p = 1 - MathHelper.clamp(minedFor / getMineTicks(slot, true), 0, 1);
-        p = Math.pow(p, animationExp.get());
-        p = 1 - p;
-
-        r.box(getRenderBox(p / 2), getColor(startColor.get(), endColor.get(), p, MathHelper.clamp(-render, 0, 1)), getColor(lineStartColor.get(), lineEndColor.get(), p, MathHelper.clamp(-render, 0, 1)), shapeMode.get(), 0);
-    }
-
-    private void update() {
-        if (mc.world == null) return;
-
-        if (reset) {
-            if (target != null && !target.manual) {
-                target = null;
-            }
-            started = false;
-            reset = false;
-        }
-
-        enemies = mc.world.getPlayers().stream().filter(player -> player != mc.player && !Friends.get().isFriend(player) && player.distanceTo(mc.player) < 10).toList();
-
-        BlockPos lastPos = target == null || target.pos == null ? null : target.pos;
-
-        if (target != null && target.manual && manualRangeReset.get() && !SettingUtils.inMineRange(target.pos)) {
-            target = null;
-            started = false;
-        }
-
-        if (target == null || !target.manual) target = getTarget();
-
-        if (target == null) return;
-
-        if (target.pos != null && !target.pos.equals(lastPos)) {
-            if (started) {
-                sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, target.pos, Direction.DOWN, 0));
-            }
-            started = false;
-        }
 
         if (!started) {
-            boolean rotated = !SettingUtils.startMineRot() || Managers.ROTATION.start(target.pos, priority, RotationType.Mining, Objects.hash(name + "mining"));
-
-            if (rotated) {
-                started = true;
-                minedFor = 0;
-                civPos = null;
-
-                if (getMineTicks(fastestSlot(), true) == getMineTicks(fastestSlot(), false)) {
-                    render = 2;
-                } else {
-                    render = -2;
-                }
-
-                Direction dir = SettingUtils.getPlaceOnDirection(target.pos);
-
-                sendSequenced(s -> new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, target.pos, dir == null ? Direction.UP : dir, s));
-
-                SettingUtils.mineSwing(SwingSettings.MiningSwingState.Start);
-
-                mined = false;
-                if (mineStartSwing.get()) clientSwing(mineHand.get(), Hand.MAIN_HAND);
-
-                if (SettingUtils.startMineRot()) {
-                    Managers.ROTATION.end(Objects.hash(name + "mining"));
-                }
-            }
-        }
-
-        if (!started) return;
-
-        minedFor += delta * 20;
-
-        if (isPaused()) return;
-        if (!miningCheck(fastestSlot())) return;
-        if (!civCheck()) return;
-        if (!crystalCheck()) return;
-        if (!OLEPOSSUtils.solid2(target.pos)) return;
-
-        endMine();
-    }
-
-    private boolean isPaused() {
-        if (pauseEat.get() && mc.player.isUsingItem()) return true;
-        return pauseSword.get() && mc.player.getMainHandStack().getItem() instanceof SwordItem;
-    }
-
-    private boolean civCheck() {
-        if (civPos == null) return true;
-        return System.currentTimeMillis() - lastCiv >= instaDelay.get() * 1000;
-    }
-
-    private void endMine() {
-        int slot = fastestSlot();
-
-        boolean switched = miningCheck(Managers.HOLDING.slot);
-        boolean swapBack = false;
-
-        Direction dir = SettingUtils.getPlaceOnDirection(target.pos);
-
-        if (dir == null) {
+            sendStart();
             return;
         }
 
-        if (SettingUtils.shouldRotate(RotationType.Mining) && !Managers.ROTATION.start(target.pos, priority, RotationType.Mining, Objects.hash(name + "mining"))) {
-            return;
+        if (!checkGround.get() || mc.player.isOnGround()) progress += delta * 20;
+        else progress += delta * 4;
+
+        renderAnimation(event, mineDamage.get());
+
+        if (progress >= requiredTicks) {
+            sendStop();
+            completed = true;
+            if (!instantMine.get()) clearTarget();
         }
-
-        if (!switched) {
-            switch (pickAxeSwitchMode.get()) {
-                case Silent -> {
-                    switched = true;
-                    InvUtils.swap(slot, true);
-                }
-                case PickSilent -> {
-                    switched = true;
-                    BOInvUtils.pickSwitch(slot);
-                }
-                case InvSwitch -> switched = BOInvUtils.invSwitch(slot);
-            }
-            swapBack = switched;
-        }
-
-        if (!switched) {
-            return;
-        }
-
-        sendSequenced(s -> new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, target.pos, dir, s));
-
-        mined = true;
-        SettingUtils.mineSwing(SwingSettings.MiningSwingState.End);
-        if (mineEndSwing.get()) clientSwing(mineHand.get(), Hand.MAIN_HAND);
-
-        if (target.civ) {
-            civPos = target.pos;
-        }
-
-        if (SettingUtils.endMineRot()) {
-            Managers.ROTATION.end(Objects.hash(name + "mining"));
-        }
-
-        if (swapBack) {
-            switch (pickAxeSwitchMode.get()) {
-                case Silent -> InvUtils.swapBack();
-                case PickSilent -> BOInvUtils.pickSwapBack();
-                case InvSwitch -> BOInvUtils.swapBack();
-            }
-        }
-
-        if (target.civ) {
-            civPos = target.pos;
-            lastCiv = System.currentTimeMillis();
-        } else if (target.manual && manualRemine.get()) {
-            minedFor = 0;
-        } else {
-            target = null;
-            minedFor = 0;
-        }
-    }
-
-    private boolean crystalCheck() {
-        switch (target.type) {
-            case Cev, TrapCev, SurroundCev -> {
-                if (crystalAt(target.crystalPos) != null) return true;
-                if (!EntityUtils.intersectsWithEntity(Box.from(new BlockBox(target.crystalPos)).withMaxY(target.crystalPos.getY() + (SettingUtils.cc() ? 1 : 2)), entity -> !entity.isSpectator())) {
-                    placeCrystal();
-                    return false;
-                }
-            }
-            case AutoCity -> {
-                if (crystalAt(target.crystalPos) != null) return true;
-                if (!EntityUtils.intersectsWithEntity(Box.from(new BlockBox(target.crystalPos)).withMaxY(target.crystalPos.getY() + (SettingUtils.cc() ? 1 : 2)), entity -> !entity.isSpectator())) return placeCrystal();
-            }
-            default -> {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private EndCrystalEntity crystalAt(BlockPos pos) {
-        for (Entity entity : mc.world.getEntities()) {
-            if (entity instanceof EndCrystalEntity crystal && entity.getBlockPos().equals(pos)) {
-                return crystal;
-            }
-        }
-        return null;
-    }
-
-    private boolean placeCrystal() {
-        if (System.currentTimeMillis() - lastPlace < 250) {
-            return false;
-        }
-
-        Hand hand = getHand();
-
-        int crystalSlot = InvUtils.find(Items.END_CRYSTAL).slot();
-        if (hand == null && crystalSlot < 0) {
-            return false;
-        }
-
-        Direction dir = SettingUtils.getPlaceOnDirection(target.crystalPos.down());
-
-        if (dir == null) {
-            return false;
-        }
-
-        boolean rotated = !SettingUtils.shouldRotate(RotationType.Interact) || Managers.ROTATION.start(target.crystalPos.down(), priority, RotationType.Interact, Objects.hash(name + "placing"));
-
-        if (!rotated) {
-            return false;
-        }
-
-        boolean switched = hand != null;
-
-        if (!switched) {
-            switch (crystalSwitchMode.get()) {
-                case Silent -> {
-                    switched = true;
-                    InvUtils.swap(crystalSlot, true);
-                }
-                case PickSilent -> switched = BOInvUtils.pickSwitch(crystalSlot);
-                case InvSwitch -> switched = BOInvUtils.invSwitch(crystalSlot);
-            }
-        }
-
-        if (!switched) {
-            return false;
-        }
-
-        interactBlock(hand == null ? Hand.MAIN_HAND : hand, target.crystalPos.down().toCenterPos(), dir, target.crystalPos.down());
-
-        if (placeSwing.get()) clientSwing(placeHand.get(), hand == null ? Hand.MAIN_HAND : hand);
-
-        lastPlace = System.currentTimeMillis();
-
-        if (shouldExplode()) {
-            addExplode();
-        }
-
-        if (SettingUtils.shouldRotate(RotationType.Interact)) Managers.ROTATION.end(Objects.hash(name + "placing"));
-
-        if (hand == null) {
-            switch (crystalSwitchMode.get()) {
-                case Silent -> InvUtils.swapBack();
-                case PickSilent -> BOInvUtils.pickSwapBack();
-                case InvSwitch -> BOInvUtils.swapBack();
-            }
-        }
-
-        return true;
-    }
-
-    private void addExplode() {
-        explodeAt.remove(target.crystalPos);
-        explodeAt.put(target.crystalPos, System.currentTimeMillis());
-    }
-
-    private boolean shouldExplode() {
-        return switch (target.type) {
-            case Cev, SurroundCev, TrapCev -> true;
-            case SurroundMiner, AntiBurrow, Manual -> false;
-            case AutoCity -> explodeCrystal.get();
-        };
-    }
-
-    private Target getTarget() {
-        Target target = null;
-
-        if (!autoMine.get()) {
-            return target;
-        }
-
-        if (priorityCheck(target, cevPriority.get())) {
-            Target t = getCev();
-            if (t != null) {
-                target = t;
-            }
-        }
-        if (priorityCheck(target, trapCevPriority.get())) {
-            Target t = getTrapCev();
-            if (t != null) {
-                target = t;
-            }
-        }
-        if (priorityCheck(target, surroundCevPriority.get())) {
-            Target t = getSurroundCev();
-            if (t != null) {
-                target = t;
-            }
-        }
-        if (priorityCheck(target, surroundMinerPriority.get())) {
-            Target t = getSurroundMiner();
-            if (t != null) {
-                target = t;
-            }
-        }
-        if (priorityCheck(target, autoCityPriority.get())) {
-            Target t = getAutoCity();
-            if (t != null) {
-                target = t;
-            }
-        }
-        if (priorityCheck(target, antiBurrowPriority.get())) {
-            Target t = getAntiBurrow();
-            if (t != null) {
-                target = t;
-            }
-        }
-        return target;
-    }
-
-    private Target getCev() {
-        boolean civ = instaCev.get();
-        Target best = null;
-        double distance = 1000;
-        for (AbstractClientPlayerEntity player : enemies) {
-            BlockPos pos = new BlockPos(player.getBlockX(), (int) Math.floor(player.getBoundingBox().maxY) + 1, player.getBlockZ());
-
-            if (!(civ && pos.equals(civPos)) && getBlock(pos) != Blocks.OBSIDIAN) {
-                continue;
-            }
-            if ((civ && pos.equals(civPos)) && !(getBlock(pos) instanceof AirBlock) && getBlock(pos) != Blocks.OBSIDIAN) {
-                continue;
-            }
-
-            if (getBlock(pos.up()) != Blocks.AIR) {
-                continue;
-            }
-            if (SettingUtils.oldCrystals() && getBlock(pos.up(2)) != Blocks.AIR) {
-                continue;
-            }
-
-            if (!SettingUtils.inMineRange(pos)) {
-                continue;
-            }
-            if (!SettingUtils.inPlaceRange(pos)) {
-                continue;
-            }
-            if (!SettingUtils.inAttackRange(OLEPOSSUtils.getCrystalBox(pos.up()))) {
-                continue;
-            }
-
-            if (blocked(pos.up())) {
-                continue;
-            }
-
-            double d = mc.player.getEyePos().distanceTo(Vec3d.ofCenter(pos));
-
-            if (distanceCheck(civ, pos, distance, d)) {
-                best = new Target(pos, pos.up(), MineType.Cev, cevPriority.get().priority + (civ && pos.equals(civPos) ? 0.1 : 0), civ, false);
-                distance = d;
-            }
-        }
-        return best;
-    }
-
-    Target getTrapCev() {
-        boolean civ = instaTrapCev.get();
-        Target best = null;
-        double distance = 1000;
-        for (AbstractClientPlayerEntity player : enemies) {
-            for (Direction dir : Direction.Type.HORIZONTAL) {
-                BlockPos pos = new BlockPos(player.getBlockX(), (int) Math.floor(player.getBoundingBox().maxY), player.getBlockZ()).offset(dir);
-
-                if (!(civ && pos.equals(civPos)) && getBlock(pos) != Blocks.OBSIDIAN) {
-                    continue;
-                }
-                if ((civ && pos.equals(civPos)) && !(getBlock(pos) instanceof AirBlock) && getBlock(pos) != Blocks.OBSIDIAN) {
-                    continue;
-                }
-
-                if (getBlock(pos.up()) != Blocks.AIR) {
-                    continue;
-                }
-                if (SettingUtils.oldCrystals() && getBlock(pos.up(2)) != Blocks.AIR) {
-                    continue;
-                }
-
-                if (!SettingUtils.inMineRange(pos)) {
-                    continue;
-                }
-                if (!SettingUtils.inPlaceRange(pos)) {
-                    continue;
-                }
-                if (!SettingUtils.inAttackRange(OLEPOSSUtils.getCrystalBox(pos.up()))) {
-                    continue;
-                }
-
-                if (blocked(pos.up())) {
-                    continue;
-                }
-
-                double d = mc.player.getEyePos().distanceTo(Vec3d.ofCenter(pos));
-
-                if (distanceCheck(civ, pos, distance, d)) {
-                    best = new Target(pos, pos.up(), MineType.TrapCev, trapCevPriority.get().priority + (civ && pos.equals(civPos) ? 0.1 : 0), civ, false);
-                    distance = d;
-                }
-            }
-        }
-        return best;
-    }
-
-    private Target getSurroundCev() {
-        boolean civ = instaSurroundCev.get();
-        Target best = null;
-        double distance = 1000;
-        for (AbstractClientPlayerEntity player : enemies) {
-            for (Direction dir : Direction.Type.HORIZONTAL) {
-                BlockPos pos = getPos(player.getPos()).offset(dir);
-
-                if (!(civ && pos.equals(civPos)) && getBlock(pos) != Blocks.OBSIDIAN) {
-                    continue;
-                }
-                if ((civ && pos.equals(civPos)) && !(getBlock(pos) instanceof AirBlock) && getBlock(pos) != Blocks.OBSIDIAN) {
-                    continue;
-                }
-
-                if (getBlock(pos.up()) != Blocks.AIR) {
-                    continue;
-                }
-                if (SettingUtils.oldCrystals() && getBlock(pos.up(2)) != Blocks.AIR) {
-                    continue;
-                }
-
-                if (!SettingUtils.inMineRange(pos)) {
-                    continue;
-                }
-                if (!SettingUtils.inPlaceRange(pos)) {
-                    continue;
-                }
-                if (!SettingUtils.inAttackRange(OLEPOSSUtils.getCrystalBox(pos.up()))) {
-                    continue;
-                }
-
-                if (blocked(pos.up())) {
-                    continue;
-                }
-
-                double d = mc.player.getEyePos().distanceTo(Vec3d.ofCenter(pos));
-
-                if (distanceCheck(civ, pos, distance, d)) {
-                    best = new Target(pos, pos.up(), MineType.SurroundCev, surroundCevPriority.get().priority + (civ && pos.equals(civPos) ? 0.1 : 0), civ, false);
-                    distance = d;
-                }
-            }
-        }
-        return best;
-    }
-
-    private Target getSurroundMiner() {
-        boolean civ = instaSurroundMiner.get();
-        Target best = null;
-        double distance = 1000;
-        for (AbstractClientPlayerEntity player : enemies) {
-            for (Direction dir : Direction.Type.HORIZONTAL) {
-                BlockPos pos = getPos(player.getPos()).offset(dir);
-
-                if (((!civ || !pos.equals(civPos)) && !OLEPOSSUtils.solid2(pos)) || getBlock(pos) == Blocks.BEDROCK) {
-                    continue;
-                }
-
-                if (!SettingUtils.inMineRange(pos)) {
-                    continue;
-                }
-
-                double d = mc.player.getEyePos().distanceTo(Vec3d.ofCenter(pos));
-
-                if (distanceCheck(civ, pos, distance, d)) {
-                    best = new Target(pos, null, MineType.SurroundMiner, surroundMinerPriority.get().priority + (civ && pos.equals(civPos) ? 0.1 : 0), civ, false);
-                    distance = d;
-                }
-            }
-        }
-        return best;
-    }
-
-    private Target getAutoCity() {
-        boolean civ = instaAutoCity.get();
-        Target best = null;
-        double distance = 1000;
-        for (AbstractClientPlayerEntity player : enemies) {
-            for (Direction dir : Direction.Type.HORIZONTAL) {
-                BlockPos pos = getPos(player.getPos()).offset(dir);
-
-                if (((!civ || !pos.equals(civPos)) && !OLEPOSSUtils.solid2(pos)) || getBlock(pos) == Blocks.BEDROCK) {
-                    continue;
-                }
-
-                if (getBlock(pos.offset(dir)) != Blocks.AIR) {
-                    continue;
-                }
-                if (SettingUtils.oldCrystals() && getBlock(pos.offset(dir).up()) != Blocks.AIR) {
-                    continue;
-                }
-                if (!crystalBlock(pos.offset(dir).down())) {
-                    continue;
-                }
-
-                if (!SettingUtils.inMineRange(pos)) {
-                    continue;
-                }
-                if (!SettingUtils.inPlaceRange(pos.offset(dir).down())) {
-                    continue;
-                }
-
-                if (blocked(pos.offset(dir))) {
-                    continue;
-                }
-
-                double d = mc.player.getEyePos().distanceTo(Vec3d.ofCenter(pos));
-
-                if (distanceCheck(civ, pos, distance, d)) {
-                    best = new Target(pos, pos.offset(dir), MineType.AutoCity, autoCityPriority.get().priority + (civ && pos.equals(civPos) ? 0.1 : 0), civ, false);
-                    distance = d;
-                }
-            }
-        }
-        return best;
-    }
-
-    private Target getAntiBurrow() {
-        Target best = null;
-        double distance = 1000;
-        for (AbstractClientPlayerEntity player : enemies) {
-            BlockPos pos = getPos(player.getPos());
-
-            if (!OLEPOSSUtils.solid2(pos) || getBlock(pos) == Blocks.BEDROCK) {
-                continue;
-            }
-
-            if (!SettingUtils.inMineRange(pos)) {
-                continue;
-            }
-
-            double d = mc.player.getEyePos().distanceTo(Vec3d.ofCenter(pos));
-
-            if (d < distance) {
-                best = new Target(pos, null, MineType.AntiBurrow, antiBurrowPriority.get().priority, false, false);
-                distance = d;
-            }
-        }
-        return best;
-    }
-
-    private boolean distanceCheck(boolean civ, BlockPos pos, double closest, double distance) {
-        if (civ && pos.equals(civPos)) {
-            return true;
-        }
-        if (target != null && pos.equals(target.pos)) {
-            return true;
-        }
-
-        return distance < closest;
-    }
-
-    private boolean priorityCheck(Target current, Priority priority) {
-        if (priority.priority < 0) {
-            return false;
-        }
-        if (current == null) {
-            return true;
-        }
-
-        return priority.priority >= current.priority;
-    }
-
-    private void abort(BlockPos pos) {
-        mc.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK,
-            pos, Direction.UP));
-
-        started = false;
-    }
-
-    private Block getBlock(BlockPos pos) {
-        return mc.world.getBlockState(pos).getBlock();
-    }
-
-    private Hand getHand() {
-        if (mc.player.getOffHandStack().getItem() == Items.END_CRYSTAL) {
-            return Hand.OFF_HAND;
-        }
-        if (Managers.HOLDING.isHolding(Items.END_CRYSTAL)) {
-            return Hand.MAIN_HAND;
-        }
-        return null;
-    }
-
-    private boolean miningCheck(int slot) {
-        if (target == null || target.pos == null) {
-            return false;
-        }
-        return minedFor * speed.get() >= getMineTicks(slot, true);
-    }
-
-    private float getTime(BlockPos pos, int slot, boolean speedMod) {
-        BlockState state = mc.world.getBlockState(pos);
-        float f = state.getHardness(mc.world, pos);
-        if (f == -1.0F) {
-            return 0.0F;
-        } else {
-            float i = !state.isToolRequired() || mc.player.getInventory().getStack(slot).isSuitableFor(state) ? 30 : 100;
-            return getSpeed(state, slot, speedMod) / f / i;
-        }
-    }
-
-    private float getMineTicks(int slot, boolean speedMod) {
-        return slot == -1 ? slot : (float) (1 / (getTime(target.pos, slot, speedMod) * speed.get()));
-    }
-
-    private float getSpeed(BlockState state, int slot, boolean speedMod) {
-        ItemStack stack = mc.player.getInventory().getStack(slot);
-        float f = mc.player.getInventory().getStack(slot).getMiningSpeedMultiplier(state);
-        if (f > 1.0) {
-            int i = OLEPOSSUtils.getLevel(Enchantments.EFFICIENCY, stack);
-            if (i > 0 && !stack.isEmpty()) f += (float) (i * i + 1);
-        }
-
-        if (!speedMod) return f;
-
-
-        if (effectCheck.get()) {
-            if (StatusEffectUtil.hasHaste(mc.player)) {
-                f *= 1.0f + (StatusEffectUtil.getHasteAmplifier(mc.player) + 1) * 0.2F;
-            }
-            if (mc.player.hasStatusEffect(StatusEffects.MINING_FATIGUE)) {
-                f *= (float) Math.pow(0.3f, mc.player.getStatusEffect(StatusEffects.MINING_FATIGUE).getAmplifier() + 1);
-            }
-        }
-
-        if (waterCheck.get() && mc.player.isSubmergedInWater() && !OLEPOSSUtils.hasAquaAffinity(mc.player)) {
-            f /= 5.0f;
-        }
-
-        if (onGroundCheck.get() && !mc.player.isOnGround()) {
-            f /= 5.0f;
-        }
-
-        return f;
     }
 
     public void onStart(BlockPos pos) {
-        if (target != null && target.manual && pos.equals(target.pos)) {
-            abort(target.pos);
-            civPos = null;
-            target = null;
-
+        if (mc.world == null || mc.player == null || pos == null) return;
+        if (!BlockUtils.canBreak(pos)) return;
+        if (strictSide.get() && SettingUtils.getPlaceOnDirection(pos) == null) {
+            debugLog("strict-side", "skip start: no strict side for " + pos.toShortString());
             return;
         }
-        if (manualMine.get() && getBlock(pos) != Blocks.BEDROCK) {
-            started = false;
+        if (!passedMs(mineTimerMs, mineDelay.get()) && pos.equals(targetPos)) return;
 
-            target = new Target(pos, null, MineType.Manual, 0, manualInsta.get(), true);
+        if (scheduledRollbackAtMs > 0L && (switchTxn != SwitchTxn.None || restorePending)) {
+            rollbackSwitch();
+            scheduledRollbackAtMs = 0L;
         }
+
+        if (targetPos != null && !targetPos.equals(pos)) {
+            debugLog("retarget", "retarget from=" + targetPos.toShortString() + " to=" + pos.toShortString());
+            rollbackSwitch();
+        }
+
+        mineTimerMs = System.currentTimeMillis();
+        targetPos = pos;
+        maxBreaksCount = 0;
+        completed = false;
+        started = false;
+        startPacket = false;
+        progress = 0;
+        lastTime = System.currentTimeMillis();
+        endSwitchPrepared = false;
+        switchFailCount = 0;
+        nextSwitchAttemptMs = 0L;
+        switchSuppressed = false;
+        scheduledRollbackAtMs = 0L;
     }
 
     public void onAbort(BlockPos pos) {
-
+        if (targetPos == null || pos == null) return;
+        if (targetPos.equals(pos)) clearTarget();
     }
 
     public void onStop(BlockPos pos) {
+        if (targetPos == null || pos == null) return;
+        if (!targetPos.equals(pos)) return;
 
-    }
-
-    private int fastestSlot() {
-        int slot = -1;
-        if (mc.player == null || mc.world == null) {
-            return -1;
-        }
-        for (int i = 0; i < (pickAxeSwitchMode.get() == SwitchMode.Silent ? 9 : 35); i++) {
-            if (slot == -1 || (mc.player.getInventory().getStack(i).getMiningSpeedMultiplier(mc.world.getBlockState(target.pos)) > mc.player.getInventory().getStack(slot).getMiningSpeedMultiplier(mc.world.getBlockState(target.pos)))) {
-                slot = i;
-            }
-        }
-        return slot;
-    }
-
-    private Color getColor(Color start, Color end, double progress, double alphaMulti) {
-        return new Color(
-            lerp(start.r, end.r, progress, 1),
-            lerp(start.g, end.g, progress, 1),
-            lerp(start.b, end.b, progress, 1),
-            lerp(start.a, end.a, progress, alphaMulti));
-    }
-
-    private int lerp(double start, double end, double d, double multi) {
-        return (int) Math.round((start + (end - start) * d) * multi);
-    }
-
-    private boolean crystalBlock(BlockPos pos) {
-        return getBlock(pos) == Blocks.OBSIDIAN || getBlock(pos) == Blocks.BEDROCK;
-    }
-
-    private Box getRenderBox(double progress) {
-        return new Box(target.pos.getX() + 0.5 - progress, target.pos.getY() + 0.5 - progress, target.pos.getZ() + 0.5 - progress, target.pos.getX() + 0.5 + progress, target.pos.getY() + 0.5 + progress, target.pos.getZ() + 0.5 + progress);
-    }
-
-    private boolean blocked(BlockPos pos) {
-        Box box = new Box(pos.getX(), pos.getY(), pos.getZ(), pos.getX() + 1, pos.getY() + (SettingUtils.cc() ? 1 : 2), pos.getZ() + 1);
-
-        return EntityUtils.intersectsWithEntity(box, entity -> entity instanceof PlayerEntity && !entity.isSpectator());
+        if (!started) sendStart();
     }
 
     public BlockPos targetPos() {
-        return target == null ? null : target.pos;
+        return targetPos;
     }
 
-    private BlockPos getPos(Vec3d vec) {
-        return new BlockPos((int) Math.floor(vec.x), (int) Math.round(vec.y), (int) Math.floor(vec.z));
+    public double getMineProgress() {
+        if (targetPos == null) return 0;
+
+        double maxTicks = getMineTicks(getToolForSpeed(targetPos)) * mineDamage.get();
+        if (maxTicks <= 0) return 0;
+
+        return MathHelper.clamp(progress / maxTicks, 0, 1);
     }
 
-    public enum SwitchMode {
-        Silent,
-        PickSilent,
-        InvSwitch
+    @Override
+    public String getInfoString() {
+        if (targetPos == null) return null;
+        return "[" + publicProgress + "%]";
     }
 
-    public enum Priority {
-        Highest(6),
-        Higher(5),
-        High(4),
-        Normal(3),
-        Low(2),
-        Lower(1),
-        Lowest(0),
-        Disabled(-1);
+    private void sendStart() {
+        if (targetPos == null) return;
+        if (startSwitch.get() && !isHoldingPickaxe() && !switchSuppressed) {
+            trySwitchToBestTool();
+            if (!isHoldingPickaxe() || !isSwitchSettled()) {
+                debugLog("switch-wait", "wait settle before START");
+                return;
+            }
+        }
 
-        public final int priority;
+        Direction dir = getMineSide(targetPos);
+        sendSequenced(id -> new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, targetPos, dir, id));
+        mc.player.swingHand(Hand.MAIN_HAND);
+        started = true;
+        progress = 0;
+    }
 
-        Priority(int priority) {
-            this.priority = priority;
+    private void sendStop() {
+        if (targetPos == null) return;
+        if (usingPause.get() && checkPause(onlyMain.get())) return;
+
+        if (endSwitch.get() && !isHoldingPickaxe() && !switchSuppressed) {
+            trySwitchToBestTool();
+            if (!isHoldingPickaxe() || !isSwitchSettled()) {
+                debugLog("switch-wait", "wait settle before STOP");
+                return;
+            }
+        }
+
+        if (bypassGround.get() && !mc.player.isFallFlying() && !isAir(targetPos)) {
+            mc.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.Full(
+                mc.player.getX(),
+                mc.player.getY() + 1.0e-9,
+                mc.player.getZ(),
+                mc.player.getYaw(),
+                mc.player.getPitch(),
+                true
+            ));
+            mc.player.onLanding();
+        }
+
+        Direction dir = getMineSide(targetPos);
+        mc.player.swingHand(Hand.MAIN_HAND);
+        sendSequenced(id -> new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, targetPos, dir, id));
+        started = false;
+
+        if (switchTxn != SwitchTxn.None) {
+            if (autoSwitch.get() == AutoSwitchMode.Silent) {
+                rollbackSwitch();
+                scheduledRollbackAtMs = 0L;
+            } else if (autoSwitch.get() == AutoSwitchMode.Delay) {
+                scheduledRollbackAtMs = System.currentTimeMillis() + Math.max(0, switchTime.get());
+            }
         }
     }
 
-    public enum MineType {
-        Cev,
-        TrapCev,
-        SurroundCev,
-        SurroundMiner,
-        AutoCity,
-        AntiBurrow,
-        Manual
+    private Direction getMineSide(BlockPos pos) {
+        if (strictSide.get()) {
+            Direction strict = SettingUtils.getPlaceOnDirection(pos);
+            if (strict != null) return strict;
+            debugLog("strict-side", "fallback side for " + pos.toShortString());
+        }
+
+        Direction dir = Direction.UP;
+        if (mc.player == null) return dir;
+
+        Vec3dDelta delta = Vec3dDelta.from(mc.player.getEyePos(), pos.toCenterPos());
+        if (Math.abs(delta.x) >= Math.abs(delta.y) && Math.abs(delta.x) >= Math.abs(delta.z)) {
+            return delta.x > 0 ? Direction.WEST : Direction.EAST;
+        }
+        if (Math.abs(delta.y) >= Math.abs(delta.x) && Math.abs(delta.y) >= Math.abs(delta.z)) {
+            return delta.y > 0 ? Direction.DOWN : Direction.UP;
+        }
+        return delta.z > 0 ? Direction.NORTH : Direction.SOUTH;
     }
 
-    private record Target(BlockPos pos, BlockPos crystalPos, MineType type, double priority, boolean civ, boolean manual) {
+    private boolean isAir(BlockPos pos) {
+        return mc.world == null || mc.world.isAir(pos);
+    }
+
+    private float getMineTicks(int slot) {
+        if (targetPos == null || mc.world == null || mc.player == null) return 20;
+
+        BlockState state = mc.world.getBlockState(targetPos);
+        float hardness = state.getHardness(mc.world, targetPos);
+        if (hardness < 0) return Float.MAX_VALUE;
+        if (hardness == 0) return 1;
+
+        ItemStack stack = slot == -1 ? ItemStack.EMPTY : mc.player.getInventory().getStack(slot);
+        boolean canHarvest = stack.isSuitableFor(state);
+
+        float speed = stack.getMiningSpeedMultiplier(state);
+        int efficiency = EnchantmentUtils.getLevel(stack, Enchantments.EFFICIENCY);
+        if (efficiency > 0 && speed > 1.0f) speed += efficiency * efficiency + 1;
+
+        StatusEffectInstance haste = mc.player.getStatusEffect(StatusEffects.HASTE);
+        if (haste != null) speed *= 1.0f + (haste.getAmplifier() + 1) * 0.2f;
+
+        StatusEffectInstance fatigue = mc.player.getStatusEffect(StatusEffects.MINING_FATIGUE);
+        if (fatigue != null) {
+            speed *= switch (fatigue.getAmplifier()) {
+                case 0 -> 0.3f;
+                case 1 -> 0.09f;
+                case 2 -> 0.0027f;
+                default -> 0.00081f;
+            };
+        }
+
+        float damage = speed / hardness / (canHarvest ? 30f : 100f);
+        if (damage <= 0) return Float.MAX_VALUE;
+        return 1f / damage;
+    }
+
+    private void renderAnimation(Render3DEvent event, double damage) {
+        if (targetPos == null) return;
+
+        double max = getMineTicks(getToolForSpeed(targetPos));
+        double p = 1 - MathHelper.clamp(progress / (max * damage), 0, 1);
+        p = Math.pow(p, animationExp.get());
+        p = 1 - p;
+
+        double size = p / 2;
+        Box box = new Box(
+            targetPos.getX() + 0.5 - size,
+            targetPos.getY() + 0.5 - size,
+            targetPos.getZ() + 0.5 - size,
+            targetPos.getX() + 0.5 + size,
+            targetPos.getY() + 0.5 + size,
+            targetPos.getZ() + 0.5 + size
+        );
+
+        Color side = getColor(sideStartColor.get(), sideEndColor.get(), p);
+        Color line = getColor(lineStartColor.get(), lineEndColor.get(), p);
+
+        event.renderer.box(box, side, line, shapeMode.get(), 0);
+    }
+
+    private Color getColor(Color start, Color end, double progress) {
+        return new Color(
+            lerp(start.r, end.r, progress),
+            lerp(start.g, end.g, progress),
+            lerp(start.b, end.b, progress),
+            lerp(start.a, end.a, progress)
+        );
+    }
+
+    private int lerp(double start, double end, double progress) {
+        return (int) Math.round(start + (end - start) * progress);
+    }
+
+    private int getToolForSpeed(BlockPos pos) {
+        if (mc.player == null) return -1;
+
+        int start = inventoryPickaxe.get() ? 9 : 0;
+        int end = inventoryPickaxe.get() ? 35 : 8;
+
+        int bestSlot = getBestToolInRange(pos, start, end, true);
+        if (bestSlot != -1) return bestSlot;
+
+        bestSlot = getBestToolInRange(pos, start, end, false);
+        if (bestSlot != -1) return bestSlot;
+
+        // Inventory mode can still mine with hotbar tools; do not stall timing on empty-hand math.
+        int hotbarSlot = getBestToolInRange(pos, 0, 8, true);
+        if (hotbarSlot != -1) return hotbarSlot;
+
+        hotbarSlot = getBestToolInRange(pos, 0, 8, false);
+        if (hotbarSlot != -1) return hotbarSlot;
+
+        return mc.player.getInventory().selectedSlot;
+    }
+
+    private int getToolForSwitch(BlockPos pos) {
+        if (inventoryPickaxe.get()) {
+            int invPick = getBestToolInRange(pos, 9, 35, true);
+            if (invPick != -1) return invPick;
+
+            int hotbarPick = getBestToolInRange(pos, 0, 8, true);
+            if (hotbarPick != -1) {
+                debugLog("switch-slot", "inventory mode fallback: use hotbar pickaxe slot=" + hotbarPick);
+                return hotbarPick;
+            }
+
+            debugLog("switch-slot", "inventory mode: no pickaxe in slots 9-35 and hotbar 0-8");
+            return -1;
+        }
+
+        int hotbarPick = getBestToolInRange(pos, 0, 8, true);
+        if (hotbarPick == -1) debugLog("switch-slot", "hotbar mode: no pickaxe in slots 0-8");
+        return hotbarPick;
+    }
+
+    private int getBestToolInRange(BlockPos pos, int start, int end, boolean pickaxeOnly) {
+        if (mc.player == null || mc.world == null) return -1;
+
+        int bestSlot = -1;
+        float fastest = 1.0f;
+
+        for (int i = start; i <= end; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (stack.isEmpty()) continue;
+            if (pickaxeOnly && !(stack.getItem() instanceof PickaxeItem)) continue;
+
+            float efficiency = EnchantmentUtils.getLevel(stack, Enchantments.EFFICIENCY);
+            float destroySpeed = stack.getMiningSpeedMultiplier(mc.world.getBlockState(pos));
+            float speed = efficiency + destroySpeed;
+            if (speed > fastest) {
+                fastest = speed;
+                bestSlot = i;
+            }
+        }
+
+        return bestSlot;
+    }
+
+    public boolean checkPause(boolean onlyMain) {
+        if (mc.player == null) return false;
+        return mc.options.useKey.isPressed() && (!onlyMain || mc.player.getActiveHand() == Hand.MAIN_HAND);
+    }
+
+    private void clearTarget() {
+        if (switchTxn != SwitchTxn.None || restorePending) rollbackSwitch();
+        maxBreaksCount = 0;
+        publicProgress = 0;
+        targetPos = null;
+        started = false;
+        startPacket = false;
+        completed = false;
+        progress = 0;
+        endSwitchPrepared = false;
+        switchFailCount = 0;
+        nextSwitchAttemptMs = 0L;
+        switchSuppressed = false;
+        scheduledRollbackAtMs = 0L;
+    }
+
+    @EventHandler
+    private void onPacketSend(PacketEvent.Send event) {
+        if (!(event.packet instanceof PlayerActionC2SPacket packet)) return;
+        if (targetPos == null) return;
+        if (!packet.getPos().equals(targetPos)) return;
+
+        if (packet.getAction() == PlayerActionC2SPacket.Action.START_DESTROY_BLOCK) {
+            startPacket = true;
+            debugLog("packet-sync", "ack START " + targetPos.toShortString());
+        } else if (packet.getAction() == PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK) {
+            startPacket = false;
+            debugLog("packet-sync", "ack STOP " + targetPos.toShortString());
+        }
+    }
+
+    private boolean passedMs(long since, long ms) {
+        return System.currentTimeMillis() - since >= ms;
+    }
+
+    private long getInstantIntervalMs() {
+        int pps = instantPacketsPerSecond.get();
+        if (pps <= 0) return instantDelay.get();
+        return Math.max(1, 1000L / pps);
+    }
+
+    private void trySwitchToBestTool() {
+        if (mc.player == null || targetPos == null) return;
+
+        if (System.currentTimeMillis() < nextSwitchAttemptMs) return;
+        if (switchSuppressed) return;
+
+        if (inventoryPickaxe.get()) {
+            if (switchTxn == SwitchTxn.Pick) {
+                // If user changed away from the picked slot, allow a fresh pickSwitch instead of stalling forever.
+                if (isHoldingPickaxe()) return;
+
+                debugLog("switch-pick", "stale pick txn detected, resetting");
+                BOInvUtils.clearOwnedState(INV_OWNER);
+                switchTxn = SwitchTxn.None;
+                invStartSelectedSlot = -1;
+            }
+
+            if (BOInvUtils.isOwnedByOther(INV_OWNER)) {
+                debugLog("switch-owner", "skip switch: " + BOInvUtils.explainOwnerBlock(INV_OWNER));
+                onSwitchFailed("owner-busy");
+                return;
+            }
+        }
+
+        int bestSlot = getToolForSwitch(targetPos);
+        if (bestSlot == -1) {
+            debugLog("switch-slot", "no valid tool for switch. mode=" + (inventoryPickaxe.get() ? "inv" : "hotbar"));
+            onSwitchFailed("no-slot");
+            return;
+        }
+
+        boolean useInventoryTxn = inventoryPickaxe.get() && bestSlot >= 9;
+
+        if (useInventoryTxn) {
+            invStartSelectedSlot = mc.player.getInventory().selectedSlot;
+            if (!BOInvUtils.invSwitch(INV_OWNER, bestSlot)) {
+                debugLog("switch-inv", "invSwitch failed slot=" + bestSlot + " ownerState=" + BOInvUtils.getDebugState());
+                invStartSelectedSlot = -1;
+                onSwitchFailed("inv-fail");
+                return;
+            }
+
+            switchTxn = SwitchTxn.Pick;
+            debugLog("switch-inv", "invSwitch ok slot=" + bestSlot + " selected=" + invStartSelectedSlot);
+            onSwitchSuccess();
+        } else {
+            int selectedSlot = mc.player.getInventory().selectedSlot;
+            ItemStack selectedStack = mc.player.getInventory().getStack(mc.player.getInventory().selectedSlot);
+            if (!selectedStack.isEmpty() && selectedStack.getItem() instanceof PickaxeItem) {
+                debugLog("switch-hotbar", "skip switch: already holding pickaxe at slot=" + mc.player.getInventory().selectedSlot);
+                return;
+            }
+            if (bestSlot == selectedSlot) return;
+            if (!restorePending) {
+                restoreSlot = selectedSlot;
+                restorePending = true;
+            }
+            selectHotbarSlot(bestSlot);
+            switchTxn = SwitchTxn.Hotbar;
+            debugLog("switch-hotbar", "switch to hotbar slot=" + bestSlot + " restore=" + restoreSlot);
+            onSwitchSuccess();
+        }
+
+        switchTimerMs = System.currentTimeMillis();
+    }
+
+    private void rollbackSwitch() {
+        if (switchTxn == SwitchTxn.None) {
+            if (restorePending) {
+                debugLog("rollback", "clear dangling restore state");
+            }
+            invStartSelectedSlot = -1;
+            restoreSlot = -1;
+            restorePending = false;
+            BOInvUtils.releaseOwner(INV_OWNER);
+            return;
+        }
+
+        switch (switchTxn) {
+            case Hotbar -> {
+                if (restorePending) {
+                    selectHotbarSlot(restoreSlot);
+                    debugLog("rollback-hotbar", "restore to slot=" + restoreSlot);
+                }
+            }
+            case Pick -> {
+                BOInvUtils.swapBack(INV_OWNER);
+                debugLog("rollback-inv", "inv swapBack");
+            }
+            default -> {
+                return;
+            }
+        }
+
+        switchTxn = SwitchTxn.None;
+        invStartSelectedSlot = -1;
+        restoreSlot = -1;
+        restorePending = false;
+        BOInvUtils.releaseOwner(INV_OWNER);
+    }
+
+    private void selectHotbarSlot(int slot) {
+        if (mc.player == null || mc.getNetworkHandler() == null) return;
+        if (slot < 0 || slot > 8) return;
+        if (mc.player.getInventory().selectedSlot == slot) return;
+
+        mc.player.getInventory().selectedSlot = slot;
+        sendPacket(new UpdateSelectedSlotC2SPacket(slot));
+    }
+
+
+    private boolean isHoldingPickaxe() {
+        if (mc.player == null) return false;
+        ItemStack stack = mc.player.getMainHandStack();
+        return !stack.isEmpty() && stack.getItem() instanceof PickaxeItem;
+    }
+
+    private boolean isSwitchSettled() {
+        return passedMs(switchTimerMs, switchSettleMs.get());
+    }
+
+    private void onSwitchSuccess() {
+        switchFailCount = 0;
+        nextSwitchAttemptMs = 0L;
+        switchSuppressed = false;
+    }
+
+    private void onSwitchFailed(String reason) {
+        switchFailCount++;
+        nextSwitchAttemptMs = System.currentTimeMillis() + Math.max(0, switchRetryDelay.get());
+
+        if (switchFailCount >= switchFailLimit.get()) {
+            switchSuppressed = true;
+            debugLog("switch-fail", "suppressed after " + switchFailCount + " failures, reason=" + reason);
+        } else {
+            debugLog("switch-fail", "count=" + switchFailCount + "/" + switchFailLimit.get() + ", reason=" + reason);
+        }
+    }
+
+    private void debugLog(String key, String message) {
+        if (!debugLogs.get()) return;
+
+        long now = System.currentTimeMillis();
+        if (key.equals(lastDebugKey) && now - lastDebugMs < 150) return;
+
+        lastDebugKey = key;
+        lastDebugMs = now;
+        debug("[AutoMine] " + key + " | " + message + " | txn=" + switchTxn + " target=" + (targetPos == null ? "null" : targetPos.toShortString()));
+    }
+
+    private enum SwitchTxn {
+        None,
+        Hotbar,
+        Pick
+    }
+
+    public enum AutoSwitchMode {
+        None,
+        Silent,
+        Delay
+    }
+
+    private record Vec3dDelta(double x, double y, double z) {
+        static Vec3dDelta from(net.minecraft.util.math.Vec3d from, net.minecraft.util.math.Vec3d to) {
+            return new Vec3dDelta(from.x - to.x, from.y - to.y, from.z - to.z);
+        }
     }
 }
