@@ -306,29 +306,47 @@ public class ElytraFlyPlus extends BlackOutModule {
         .visible(() -> mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation)
         .build()
     );
-    private final Setting<Boolean> freezeMicroFall = sgSafety.add(new BoolSetting.Builder()
-        .name("Freeze Micro Fall")
-        .description("Applies a slight downward drift while freeze vertical lock is active.")
-        .defaultValue(true)
+    private final Setting<FreezeIdleVerticalMode> freezeIdleVerticalMode = sgSafety.add(new EnumSetting.Builder<FreezeIdleVerticalMode>()
+        .name("Freeze Idle Vertical")
+        .description("Idle vertical drift mode while freeze vertical lock is active.")
+        .defaultValue(FreezeIdleVerticalMode.Fall)
         .visible(() -> (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
         .build()
     );
     private final Setting<Double> freezeFallSpeed = sgSafety.add(new DoubleSetting.Builder()
         .name("Freeze Fall Speed")
-        .description("Downward drift speed used by Freeze Micro Fall.")
+        .description("Downward drift speed used by Freeze Idle Vertical = Fall.")
         .defaultValue(0.003)
         .min(0)
         .sliderRange(0, 0.08)
-        .visible(() -> freezeMicroFall.get() && (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
+        .visible(() -> freezeIdleVerticalMode.get() == FreezeIdleVerticalMode.Fall && (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
         .build()
     );
     private final Setting<Double> freezeMicroFallSpeedCap = sgSafety.add(new DoubleSetting.Builder()
         .name("Freeze Fall Cap")
-        .description("Maximum allowed downward drift speed for Freeze Micro Fall.")
+        .description("Maximum allowed downward drift speed for Freeze Idle Vertical = Fall.")
         .defaultValue(0.08)
         .min(0)
         .sliderRange(0, 0.2)
-        .visible(() -> freezeMicroFall.get() && (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
+        .visible(() -> freezeIdleVerticalMode.get() == FreezeIdleVerticalMode.Fall && (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
+        .build()
+    );
+    private final Setting<Double> freezeRiseSpeed = sgSafety.add(new DoubleSetting.Builder()
+        .name("Freeze Rise Speed")
+        .description("Upward drift speed used by Freeze Idle Vertical = Rise.")
+        .defaultValue(0.003)
+        .min(0)
+        .sliderRange(0, 0.08)
+        .visible(() -> freezeIdleVerticalMode.get() == FreezeIdleVerticalMode.Rise && (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
+        .build()
+    );
+    private final Setting<Double> freezeMicroRiseSpeedCap = sgSafety.add(new DoubleSetting.Builder()
+        .name("Freeze Rise Cap")
+        .description("Maximum allowed upward drift speed for Freeze Idle Vertical = Rise.")
+        .defaultValue(0.08)
+        .min(0)
+        .sliderRange(0, 0.2)
+        .visible(() -> freezeIdleVerticalMode.get() == FreezeIdleVerticalMode.Rise && (mode.get() == FlyMode.Freeze || mode.get() == FlyMode.Rotation) && freezeVertical.get())
         .build()
     );
     private final Setting<Boolean> freezeHorizontal = sgSafety.add(new BoolSetting.Builder()
@@ -926,10 +944,26 @@ public class ElytraFlyPlus extends BlackOutModule {
 
     private double getFreezeVerticalMotion(double originalY) {
         if (!freezeVertical.get()) return originalY;
-        if (!freezeMicroFall.get() || !isFallFlying()) return 0;
+        if (!isFallFlying()) return 0;
+        if (mc.options.jumpKey.isPressed() && mc.options.sneakKey.isPressed()) return 0;
         if (mc.options.jumpKey.isPressed()) return 0;
         if (mc.options.sneakKey.isPressed()) return -sneakDownSpeed.get();
-        return -Math.min(Math.abs(freezeFallSpeed.get()), Math.abs(freezeMicroFallSpeedCap.get()));
+
+        return switch (freezeIdleVerticalMode.get()) {
+            case Off -> 0;
+            case Rise -> {
+                double rise = Math.min(Math.abs(freezeRiseSpeed.get()), Math.abs(freezeMicroRiseSpeedCap.get()));
+                // Keep a tiny guaranteed lift so idle rise is visible in real flight.
+                double minVisibleRise = Math.min(0.01, Math.abs(freezeMicroRiseSpeedCap.get()));
+                rise = Math.max(rise, minVisibleRise);
+                if (originalY < 0) {
+                    // Compensate existing sink before applying the configured micro-rise.
+                    yield Math.min(Math.abs(freezeMicroRiseSpeedCap.get()), rise + Math.abs(originalY));
+                }
+                yield rise;
+            }
+            case Fall -> -Math.min(Math.abs(freezeFallSpeed.get()), Math.abs(freezeMicroFallSpeedCap.get()));
+        };
     }
 
     private void applySimpleControl(PlayerMoveEvent event) {
@@ -1242,6 +1276,12 @@ public class ElytraFlyPlus extends BlackOutModule {
         Submerged,
         Touching,
         Both
+    }
+
+    public enum FreezeIdleVerticalMode {
+        Off,
+        Fall,
+        Rise
     }
 }
 

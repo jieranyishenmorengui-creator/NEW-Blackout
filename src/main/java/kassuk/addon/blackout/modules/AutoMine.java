@@ -149,6 +149,23 @@ public class AutoMine extends BlackOutModule {
         .build()
     );
 
+    private final Setting<Boolean> doubleMine = sgGeneral.add(new BoolSetting.Builder()
+        .name("Double Mine")
+        .description("Sends an extra START+STOP sequence after START to mimic double break behavior.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Integer> doubleMineDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("Double Mine Delay")
+        .description("Minimum delay between extra double-mine sequences (ms).")
+        .defaultValue(120)
+        .min(0)
+        .sliderMax(1000)
+        .visible(doubleMine::get)
+        .build()
+    );
+
     private final Setting<Integer> instantPacketsPerSecond = sgGeneral.add(new IntSetting.Builder()
         .name("Instant PPS")
         .description("How many STOP_DESTROY_BLOCK packets are sent per second while instant mining.")
@@ -295,6 +312,7 @@ public class AutoMine extends BlackOutModule {
     private long nextSwitchAttemptMs;
     private boolean switchSuppressed;
     private long scheduledRollbackAtMs;
+    private long lastDoubleMineMs;
 
     @Override
     public void onActivate() {
@@ -317,6 +335,7 @@ public class AutoMine extends BlackOutModule {
         nextSwitchAttemptMs = 0L;
         switchSuppressed = false;
         scheduledRollbackAtMs = 0L;
+        lastDoubleMineMs = 0L;
         BOInvUtils.clearOwnedState(INV_OWNER);
 
         long now = System.currentTimeMillis();
@@ -448,6 +467,7 @@ public class AutoMine extends BlackOutModule {
         nextSwitchAttemptMs = 0L;
         switchSuppressed = false;
         scheduledRollbackAtMs = 0L;
+        lastDoubleMineMs = 0L;
     }
 
     public void onAbort(BlockPos pos) {
@@ -493,6 +513,12 @@ public class AutoMine extends BlackOutModule {
 
         Direction dir = getMineSide(targetPos);
         sendSequenced(id -> new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, targetPos, dir, id));
+
+        if (doubleMine.get() && passedMs(lastDoubleMineMs, doubleMineDelay.get())) {
+            sendDoubleMine(dir);
+            lastDoubleMineMs = System.currentTimeMillis();
+        }
+
         mc.player.swingHand(Hand.MAIN_HAND);
         started = true;
         progress = 0;
@@ -535,6 +561,14 @@ public class AutoMine extends BlackOutModule {
                 scheduledRollbackAtMs = System.currentTimeMillis() + Math.max(0, switchTime.get());
             }
         }
+    }
+
+    private void sendDoubleMine(Direction dir) {
+        if (targetPos == null) return;
+
+        sendSequenced(id -> new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, targetPos, dir, id));
+        sendSequenced(id -> new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, targetPos, dir, id));
+        debugLog("double-mine", "extra START+STOP sent");
     }
 
     private Direction getMineSide(BlockPos pos) {
@@ -727,6 +761,11 @@ public class AutoMine extends BlackOutModule {
             startPacket = true;
             debugLog("packet-sync", "ack START " + targetPos.toShortString());
         } else if (packet.getAction() == PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK) {
+            // Ignore early STOP packets from double-mine while active mining has not finished.
+            if (started && !completed) {
+                debugLog("packet-sync", "ignore mid-mine STOP " + targetPos.toShortString());
+                return;
+            }
             startPacket = false;
             debugLog("packet-sync", "ack STOP " + targetPos.toShortString());
         }

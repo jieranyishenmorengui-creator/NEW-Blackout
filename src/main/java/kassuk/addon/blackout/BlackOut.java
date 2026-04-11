@@ -46,6 +46,7 @@ public class BlackOut extends MeteorAddon {
         modules.add(new AnchorAuraPlus());
         modules.add(new AnteroTaateli());
         modules.add(new AntiAim());
+        modules.add(new AntiKnockbackPlus());
         modules.add(new AntiCrawl());
         modules.add(new AutoCraftingTable());
         modules.add(new AutoEnchantment());
@@ -78,6 +79,7 @@ public class BlackOut extends MeteorAddon {
         modules.add(new LightsOut());
         modules.add(new MineESP());
         modules.add(new MovementSync());
+        modules.add(new NoFallPlus());
         modules.add(new OffHandPlus());
         modules.add(new PacketFly());
         modules.add(new PacketLogger());
