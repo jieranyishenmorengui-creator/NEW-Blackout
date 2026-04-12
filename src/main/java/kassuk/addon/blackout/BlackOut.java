@@ -60,6 +60,7 @@ public class BlackOut extends MeteorAddon {
         modules.add(new AutoMoan());
         modules.add(new AutoPearl());
         modules.add(new AutoTrapPlus());
+        modules.add(new AutoTrapDoor());
         modules.add(new BedAuraPlus());
         modules.add(new Blocker());
         modules.add(new BurrowPlus());
