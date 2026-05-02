@@ -24,7 +24,7 @@ public class PriorityUtils {
         if (module instanceof HoleFillRewrite) return 7;
         if (module instanceof KillAuraPlus) return 11;
         if (module instanceof ScaffoldPlus) return 2;
-        if (module instanceof SelfTrapPlus) return 1;
+        if (module instanceof SelfTrap) return 1;
         if (module instanceof SurroundPlus) return 0;
 
         return 100;

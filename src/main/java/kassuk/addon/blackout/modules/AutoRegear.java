@@ -7,6 +7,7 @@ import kassuk.addon.blackout.managers.Managers;
 import kassuk.addon.blackout.utils.BOInvUtils;
 import kassuk.addon.blackout.utils.PlaceData;
 import kassuk.addon.blackout.utils.SettingUtils;
+import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
@@ -29,6 +30,7 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.network.packet.s2c.play.BlockBreakingProgressS2CPacket;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.ShulkerBoxScreenHandler;
 import net.minecraft.screen.slot.Slot;
@@ -205,6 +207,31 @@ public class AutoRegear extends BlackOutModule {
         .visible(place::get)
         .build()
     );
+    private final Setting<Boolean> mineRebuild = sgGeneral.add(new BoolSetting.Builder()
+        .name("Mine Rebuild")
+        .description("Allows instant re-place when the placed shulker is being mined.")
+        .defaultValue(true)
+        .visible(place::get)
+        .build()
+    );
+    private final Setting<Integer> mineProgressThreshold = sgGeneral.add(new IntSetting.Builder()
+        .name("Mine Progress")
+        .description("Arm re-place when observed mining progress reaches this stage.")
+        .defaultValue(7)
+        .range(0, 9)
+        .sliderRange(0, 9)
+        .visible(() -> place.get() && mineRebuild.get())
+        .build()
+    );
+    private final Setting<Integer> mineProgressMemoryMs = sgGeneral.add(new IntSetting.Builder()
+        .name("Mine Memory")
+        .description("How long mining progress is remembered for re-place logic.")
+        .defaultValue(1200)
+        .range(100, 5000)
+        .sliderRange(300, 3000)
+        .visible(() -> place.get() && mineRebuild.get())
+        .build()
+    );
     private final Setting<Integer> takeSpeed = sgGeneral.add(new IntSetting.Builder()
         .name("Take Speed")
         .description("Max quick-move actions per tick.")
@@ -316,6 +343,9 @@ public class AutoRegear extends BlackOutModule {
     private long lastDebugMs;
     private String lastDebugKey;
     private int rotateFailStreak;
+    private BlockPos lastMinePos;
+    private int lastMineProgress;
+    private long lastMineSeenAtMs;
 
     @Override
     public void onActivate() {
@@ -348,6 +378,9 @@ public class AutoRegear extends BlackOutModule {
         lastDebugMs = 0;
         lastDebugKey = "";
         rotateFailStreak = 0;
+        lastMinePos = null;
+        lastMineProgress = -1;
+        lastMineSeenAtMs = 0;
         reportStep("activate", "已启用，开始执行自动补给流程");
     }
 
@@ -365,7 +398,21 @@ public class AutoRegear extends BlackOutModule {
         forceCleanupSwitchState();
         placeConfirmUntilMs = 0;
         rotateFailStreak = 0;
+        lastMinePos = null;
+        lastMineProgress = -1;
+        lastMineSeenAtMs = 0;
         reportStep("deactivate", "已关闭自动补给");
+    }
+
+    @EventHandler
+    private void onPacketReceive(PacketEvent.Receive event) {
+        if (!mineRebuild.get() || mc.player == null) return;
+        if (!(event.packet instanceof BlockBreakingProgressS2CPacket packet)) return;
+        if (packet.getEntityId() == mc.player.getId()) return;
+
+        lastMinePos = packet.getPos();
+        lastMineProgress = packet.getProgress();
+        lastMineSeenAtMs = System.currentTimeMillis();
     }
 
     public void forceCleanupSwitchState() {
@@ -587,12 +634,24 @@ public class AutoRegear extends BlackOutModule {
 
     private boolean canPlaceAnotherShulker() {
         if (placedPos == null) return true;
+        if (isPlacedPosNearBreak(placedPos)) {
+            placedPos = null;
+            placeConfirmUntilMs = 0;
+            return true;
+        }
         if (System.currentTimeMillis() < placeConfirmUntilMs) return false;
         if (!(mc.world.getBlockState(placedPos).getBlock() instanceof net.minecraft.block.ShulkerBoxBlock)) {
             placedPos = null;
             return true;
         }
         return false;
+    }
+
+    private boolean isPlacedPosNearBreak(BlockPos pos) {
+        if (!mineRebuild.get()) return false;
+        if (lastMinePos == null || !lastMinePos.equals(pos)) return false;
+        if (System.currentTimeMillis() - lastMineSeenAtMs > mineProgressMemoryMs.get()) return false;
+        return lastMineProgress >= mineProgressThreshold.get();
     }
 
     private boolean tryPlaceShulker() {

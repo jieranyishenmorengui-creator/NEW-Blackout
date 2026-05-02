@@ -203,7 +203,7 @@ public class AutoMend extends BlackOutModule {
 
         if (SurroundPlus.placing) surroundTimer = surroundTicks.get();
 
-        if (SelfTrapPlus.placing) selfTrapTimer = selfTrapTicks.get();
+        if (SelfTrap.placing) selfTrapTimer = selfTrapTicks.get();
 
         if (!mc.player.getBlockPos().equals(lastPos)) {
             lastPos = mc.player.getBlockPos();

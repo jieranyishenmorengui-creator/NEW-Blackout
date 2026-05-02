@@ -26,7 +26,6 @@ import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.item.ItemStack;
-import net.minecraft.item.PickaxeItem;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
@@ -70,21 +69,21 @@ public class AutoMine extends BlackOutModule {
 
     private final Setting<Boolean> startSwitch = sgGeneral.add(new BoolSetting.Builder()
         .name("Start Switch")
-        .description("Switches to best pickaxe before START_DESTROY_BLOCK.")
+        .description("Switches to best tool before START_DESTROY_BLOCK.")
         .defaultValue(true)
         .build()
     );
 
     private final Setting<Boolean> endSwitch = sgGeneral.add(new BoolSetting.Builder()
         .name("End Switch")
-        .description("Switches to best pickaxe before near-break and stop packets.")
+        .description("Switches to best tool before near-break and stop packets.")
         .defaultValue(true)
         .build()
     );
 
     private final Setting<Boolean> inventoryPickaxe = sgGeneral.add(new BoolSetting.Builder()
         .name("Inventory Pickaxe")
-        .description("Uses pick-switch from inventory slots (not hotbar slot switching).")
+        .description("Uses inventory switch transactions for best tool selection.")
         .defaultValue(false)
         .visible(() -> startSwitch.get() || endSwitch.get())
         .build()
@@ -503,9 +502,9 @@ public class AutoMine extends BlackOutModule {
 
     private void sendStart() {
         if (targetPos == null) return;
-        if (startSwitch.get() && !isHoldingPickaxe() && !switchSuppressed) {
+        if (startSwitch.get() && !isHoldingBestTool(targetPos) && !switchSuppressed) {
             trySwitchToBestTool();
-            if (!isHoldingPickaxe() || !isSwitchSettled()) {
+            if (!isHoldingBestTool(targetPos) || !isSwitchSettled()) {
                 debugLog("switch-wait", "wait settle before START");
                 return;
             }
@@ -528,9 +527,9 @@ public class AutoMine extends BlackOutModule {
         if (targetPos == null) return;
         if (usingPause.get() && checkPause(onlyMain.get())) return;
 
-        if (endSwitch.get() && !isHoldingPickaxe() && !switchSuppressed) {
+        if (endSwitch.get() && !isHoldingBestTool(targetPos) && !switchSuppressed) {
             trySwitchToBestTool();
-            if (!isHoldingPickaxe() || !isSwitchSettled()) {
+            if (!isHoldingBestTool(targetPos) || !isSwitchSettled()) {
                 debugLog("switch-wait", "wait settle before STOP");
                 return;
             }
@@ -694,33 +693,37 @@ public class AutoMine extends BlackOutModule {
 
             int hotbarPick = getBestToolInRange(pos, 0, 8, true);
             if (hotbarPick != -1) {
-                debugLog("switch-slot", "inventory mode fallback: use hotbar pickaxe slot=" + hotbarPick);
+                debugLog("switch-slot", "inventory mode fallback: use hotbar tool slot=" + hotbarPick);
                 return hotbarPick;
             }
 
-            debugLog("switch-slot", "inventory mode: no pickaxe in slots 9-35 and hotbar 0-8");
+            debugLog("switch-slot", "inventory mode: no suitable tool in slots 9-35 and hotbar 0-8");
             return -1;
         }
 
         int hotbarPick = getBestToolInRange(pos, 0, 8, true);
-        if (hotbarPick == -1) debugLog("switch-slot", "hotbar mode: no pickaxe in slots 0-8");
+        if (hotbarPick == -1) debugLog("switch-slot", "hotbar mode: no suitable tool in slots 0-8");
         return hotbarPick;
     }
 
-    private int getBestToolInRange(BlockPos pos, int start, int end, boolean pickaxeOnly) {
+    private int getBestToolInRange(BlockPos pos, int start, int end, boolean requireSuitable) {
         if (mc.player == null || mc.world == null) return -1;
 
         int bestSlot = -1;
-        float fastest = 1.0f;
+        float fastest = 0.0f;
+        BlockState state = mc.world.getBlockState(pos);
 
         for (int i = start; i <= end; i++) {
             ItemStack stack = mc.player.getInventory().getStack(i);
             if (stack.isEmpty()) continue;
-            if (pickaxeOnly && !(stack.getItem() instanceof PickaxeItem)) continue;
+            boolean suitable = stack.isSuitableFor(state);
+            if (requireSuitable && !suitable) continue;
 
             float efficiency = EnchantmentUtils.getLevel(stack, Enchantments.EFFICIENCY);
-            float destroySpeed = stack.getMiningSpeedMultiplier(mc.world.getBlockState(pos));
-            float speed = efficiency + destroySpeed;
+            float destroySpeed = stack.getMiningSpeedMultiplier(state);
+            if (!suitable && destroySpeed <= 1.0f) continue;
+
+            float speed = destroySpeed + efficiency + (suitable ? 2.0f : 0.0f);
             if (speed > fastest) {
                 fastest = speed;
                 bestSlot = i;
@@ -790,7 +793,7 @@ public class AutoMine extends BlackOutModule {
         if (inventoryPickaxe.get()) {
             if (switchTxn == SwitchTxn.Pick) {
                 // If user changed away from the picked slot, allow a fresh pickSwitch instead of stalling forever.
-                if (isHoldingPickaxe()) return;
+                if (isHoldingBestTool(targetPos)) return;
 
                 debugLog("switch-pick", "stale pick txn detected, resetting");
                 BOInvUtils.clearOwnedState(INV_OWNER);
@@ -829,8 +832,9 @@ public class AutoMine extends BlackOutModule {
         } else {
             int selectedSlot = mc.player.getInventory().selectedSlot;
             ItemStack selectedStack = mc.player.getInventory().getStack(mc.player.getInventory().selectedSlot);
-            if (!selectedStack.isEmpty() && selectedStack.getItem() instanceof PickaxeItem) {
-                debugLog("switch-hotbar", "skip switch: already holding pickaxe at slot=" + mc.player.getInventory().selectedSlot);
+            BlockState state = mc.world.getBlockState(targetPos);
+            if (!selectedStack.isEmpty() && (selectedStack.isSuitableFor(state) || selectedStack.getMiningSpeedMultiplier(state) > 1.0f)) {
+                debugLog("switch-hotbar", "skip switch: already holding suitable tool at slot=" + mc.player.getInventory().selectedSlot);
                 return;
             }
             if (bestSlot == selectedSlot) return;
@@ -892,10 +896,13 @@ public class AutoMine extends BlackOutModule {
     }
 
 
-    private boolean isHoldingPickaxe() {
-        if (mc.player == null) return false;
+    private boolean isHoldingBestTool(BlockPos pos) {
+        if (mc.player == null || mc.world == null || pos == null) return false;
         ItemStack stack = mc.player.getMainHandStack();
-        return !stack.isEmpty() && stack.getItem() instanceof PickaxeItem;
+        if (stack.isEmpty()) return false;
+
+        BlockState state = mc.world.getBlockState(pos);
+        return stack.isSuitableFor(state) || stack.getMiningSpeedMultiplier(state) > 1.0f;
     }
 
     private boolean isSwitchSettled() {
